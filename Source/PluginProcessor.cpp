@@ -1645,7 +1645,6 @@ bool ERProcessor::loadUserPreset (const juce::File& f)
     if (const juce::File ir (x->getStringAttribute ("ir")); x->hasAttribute ("ir") && ir.existsAsFile()) loadIR (ir);
     if (const juce::File ir (x->getStringAttribute ("tir")); x->hasAttribute ("tir") && ir.existsAsFile()) loadTailIR (ir);
     { IrFitPost ip; if (auto* e = x->getChildByName ("IRFITPOST")) irFitPostFromXml (*e, ip); setIrFitPost (ip); }      // (1.2) none in the file: off
-    if (x->getStringAttribute ("from") == "IR Fit Reverb" || x->getChildByName ("IRFITPOST") != nullptr) setParam ("tFlatBu", 1.0f);    // (1.2) its build-up as it plays there
     currentPreset = -1; uiState.setProperty ("preset", -1, nullptr); uiState.setProperty ("unit", -1, nullptr);
     autoComp = 0; setParam ("autoLvl", 0);                    // (0.7.1) a saved sound: its own level
     currentUserPreset = x->getStringAttribute ("name", f.getFileNameWithoutExtension()); currentPresetFile = f;
