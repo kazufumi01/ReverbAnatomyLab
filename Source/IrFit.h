@@ -263,6 +263,8 @@ inline std::vector<double> nelderMead (std::function<double (const std::vector<d
     const size_t n = x0.size(); std::mt19937 rng (seed); std::uniform_real_distribution<double> U (0, 1); std::normal_distribution<double> G (0, 0.15);
     auto clip = [] (std::vector<double> x) { for (auto& v : x) v = juce::jlimit (0.0, 1.0, v); return x; };
     auto F = [&] (const std::vector<double>& x) { return f (clip (x)); };
+    if (stop()) return clip (x0);                     // (IR Fit Reverb 0.2.0: a stop is seen before every evaluation, so a cancelled fit
+                                                      //  ends within one render; nothing changes while it runs)
     double best = F (x0); int ev = 1;
     for (int k = 0; k < randomFirst && ! stop(); ++k, ++ev)
     {
@@ -272,7 +274,7 @@ inline std::vector<double> nelderMead (std::function<double (const std::vector<d
     for (auto& v : x0) v = juce::jlimit (0.02, 0.98, v);
     std::vector<std::vector<double>> s (n + 1, x0); std::vector<double> fs (n + 1);
     for (size_t i = 0; i < n; ++i) s[i + 1][i] = x0[i] + (x0[i] < 0.5 ? 0.12 : -0.12);
-    for (size_t i = 0; i <= n; ++i) { fs[i] = F (s[i]); ++ev; }
+    for (size_t i = 0; i <= n; ++i) { if (stop()) return clip (x0); fs[i] = F (s[i]); ++ev; }
     while (ev < maxEval && ! stop())
     {
         std::vector<size_t> id (n + 1); for (size_t i = 0; i <= n; ++i) id[i] = i;
@@ -288,7 +290,7 @@ inline std::vector<double> nelderMead (std::function<double (const std::vector<d
         {
             auto xc = pt (fr < fs[wI] ? -0.5 : 0.5); const double fc = F (xc); ++ev;
             if (fc < std::min (fr, fs[wI])) { s[wI] = xc; fs[wI] = fc; }
-            else for (size_t i = 0; i <= n; ++i) if (i != bI) { for (size_t k = 0; k < n; ++k) s[i][k] = s[bI][k] + 0.5 * (s[i][k] - s[bI][k]); fs[i] = F (s[i]); ++ev; }
+            else for (size_t i = 0; i <= n; ++i) if (i != bI) { if (stop()) return clip (s[bI]); for (size_t k = 0; k < n; ++k) s[i][k] = s[bI][k] + 0.5 * (s[i][k] - s[bI][k]); fs[i] = F (s[i]); ++ev; }
         }
     }
     size_t b = 0; for (size_t i = 1; i <= n; ++i) if (fs[i] < fs[b]) b = i;

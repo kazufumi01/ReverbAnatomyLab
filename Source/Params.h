@@ -34,7 +34,11 @@ inline const char* const ids[] = {
     // 1.1: initial decay (EDT / T30) of the Hall engine
     "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
     // 1.1: output buttons
-    "outByp", "outWet" };
+    "outByp", "outWet",
+    // 1.2: the master EQ's cut slopes; the energy-correct two-slope split from IR Fit Reverb (its presets load here)
+    "eqLCS", "eqHCS", "tEdW",
+    // 1.2: the tail's build-up as IR Fit Reverb 0.3.2 plays it (a flat dense FIR); on for its presets
+    "tFlatBu" };
 }
 
 inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
@@ -160,6 +164,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     bo ("eqOn", "EQ On", true);
     fl ("eqHP", "EQ High Pass", 20.0f, 1000.0f, 20.0f, 150.0f, "Hz");
     fl ("eqLP", "EQ Low Pass", 1000.0f, 20000.0f, 20000.0f, 6000.0f, "Hz");
+    ch ("eqLCS", "EQ Low Cut Slope", { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" }, 1);
+    ch ("eqHCS", "EQ High Cut Slope", { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" }, 1);
     {
         const float f[6] = { 100, 300, 800, 2000, 5000, 10000 }, q[6] = { 0.7f, 1, 1, 1, 1, 0.7f };
         for (int i = 0; i < 6; ++i)
@@ -271,6 +277,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     fl ("rbSplay", "Room B Splay", 0.0f, 100.0f, 30.0f, -1, "%");
     // 1.1: the tail's initial decay as a share of its reverb time (Hall engine; 100 % = one straight slope), and per band (at the five RT points)
     fl ("tEdr", "Initial Decay", 40.0f, 100.0f, 100.0f, -1, "%");
+    bo ("tFlatBu", "Flat Build-up", false);
+    fl ("tEdW", "Initial Decay Balance", 0.0f, 1.0f, 0.0f);          // (1.2, IR Fit Reverb) 0 = the original 80/20 amplitude split, 1 = energy-correct
     for (int i = 1; i <= 5; ++i) fl (("tEd" + juce::String (i)).toRawUTF8(), ("Initial Decay " + juce::String (i)).toRawUTF8(), 40.0f, 130.0f, 100.0f, -1, "%");
     ch ("outByp", "Bypass", { "Off", "On" }, 0);
     ch ("outWet", "Wet Only", { "Off", "On" }, 0);

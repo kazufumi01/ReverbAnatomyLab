@@ -3,7 +3,12 @@
 // master EQ, the reverb-time curve and the IR measurement (T30 / EDT / C80 / D50 / IACC).
 // Copyright (c) 2026 Johan Plus Kei. All rights reserved.
 #include "ERCore.h"
+#include <juce_dsp/juce_dsp.h>
+#include <memory>
+#include <atomic>
 #include <complex>
+#include <thread>
+#include <cfenv>
 
 namespace rv
 {
@@ -106,6 +111,7 @@ struct GeqDesign
     {
         if (s == sr) return;
         sr = s;
+        for (int i = 0; i < kBands; ++i) { const double w = 2 * kPi * bandFc (i) / sr; zc[(size_t) i] = std::polar (1.0, -w); zc2[(size_t) i] = zc[(size_t) i] * zc[(size_t) i]; }
         const double Gp = 6.0;                                 // a prototype gain where the filters are still about linear
         double B[kBands][kBands];
         for (int j = 0; j < kBands; ++j)
@@ -138,11 +144,19 @@ struct GeqDesign
         for (int p = 0; p < passes; ++p)
         {
             double act[kBands] {}, err[kBands], dg[kBands];
-            for (int j = 0; j < kBands; ++j) { BQ f; make (f, j, g[j]); for (int i = 0; i < kBands; ++i) act[i] += f.magDb (bandFc (i), sr); }
+            for (int j = 0; j < kBands; ++j) { BQ f; make (f, j, g[j]); for (int i = 0; i < kBands; ++i) act[i] += magAt (f, i); }
             for (int i = 0; i < kBands; ++i) err[i] = targetDb[i] - act[i];
             gains (err, dg);
             for (int i = 0; i < kBands; ++i) g[i] += dg[i];
         }
+    }
+    // BQ::magDb at a band centre, with z (= e^-jw) kept from prepare (the same numbers, without the trig per call)
+    std::array<std::complex<double>, kBands> zc {}, zc2 {};
+    double magAt (const BQ& f, int i) const
+    {
+        const auto z = zc[(size_t) i], z2 = zc2[(size_t) i];
+        const auto h = ((double) f.b0 + (double) f.b1 * z + (double) f.b2 * z2) / (1.0 + (double) f.a1 * z + (double) f.a2 * z2);
+        return 20 * std::log10 (std::max (1e-12, std::abs (h)));
     }
     void gains (const double* targetDb, double* g) const
     {
@@ -162,6 +176,7 @@ struct TailSettings
     double spreadMs = 0, shape = 0;                            // 0.6.1: build-up (the input smeared over Spread ms, envelope by Shape -1..+1)
     double bassWidth = 1;                                      // 0.6.1: the tail's width below ~250 Hz (0 = mono .. 1 = as is)
     double spreadHi = 1;                                       // 0.7.3: the build-up time of the band above ~1.5 kHz, as a ratio of Spread (1 = the same)
+    bool flatSpread = false;                                   // (IR Fit 0.3.2) the build-up as a flat dense FIR (flatbu)
     double fill = 0;                                           // 0.7.2: onset fill (Hall engine): extra outputs part-way along each line, 0..1
     // 0.10.3: two slopes (connected rooms): a second FDN with its own reverb time and size, mixed in (levels are amplitudes: sqrt of the energy shares)
     bool dual = false; RTCurve rt2; double sizeMs2 = 80, gain1 = 1, gain2 = 0, delay2Ms = 0;
@@ -172,14 +187,242 @@ struct TailSettings
 //  whose envelope over Spread ms is rising (Shape > 0), flat (0) or falling (< 0). Energy-normalised, different noise
 //  per side; a change crossfades the old and new tap sets over 20 ms. Spread 0 = bypass.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+//  (IR Fit 0.3.2) flat build-up: a sparse random FIR colours the spectrum for good (|H|^2 of one noise sequence is exponential:
+//  ~10 peaks of 6-11 dB between 1 and 9 kHz on every converted hall, heard as resonances through the whole tail).
+//  Here a dense FIR with the same envelope over Spread ms, its magnitude flattened by alternating projections
+//  (unit magnitude <-> the envelope in time; 8 rounds: peaks <= ~3 dB over a 1/3-octave average, 1.9 ms for 60 ms), played by a zero-latency
+//  partitioned convolution (64 direct taps, 64-sample partitions to 1024, 1024-sample partitions after).
+//  Used only when TailSettings::flatSpread is on (IR Fit Reverb); the Lab keeps the sparse FIR.
+// ---------------------------------------------------------------------------
+namespace flatbu
+{
+inline std::vector<float> design (int L, double shape, unsigned seed, int iters = 8)
+{
+    std::vector<float> h ((size_t) L, 0.0f); if (L <= 0) return h;
+    std::vector<double> env ((size_t) L);
+    for (int i = 0; i < L; ++i) { const double u = (i + 0.5) / L; env[(size_t) i] = shape >= 0 ? std::pow (u, shape * 4.0) : std::pow (1.0 - u, -shape * 4.0); }
+    int ord = 7; while ((1 << ord) < 2 * L) ++ord;
+    const int N = 1 << ord; juce::dsp::FFT fft (ord); std::vector<float> b ((size_t) (2 * N));
+    juce::Random rnd ((juce::int64) seed);
+    for (int i = 0; i < L; ++i) h[(size_t) i] = (float) (rnd.nextFloat() * 2.0f - 1.0f) * (float) env[(size_t) i];
+    const int W = 48; std::vector<double> cs ((size_t) L + 1);
+    for (int it = 0; it < iters; ++it)
+    {
+        std::fill (b.begin(), b.end(), 0.0f); std::copy (h.begin(), h.end(), b.begin());
+        fft.performRealOnlyForwardTransform (b.data(), true);
+        for (int k = 0; k <= N / 2; ++k)
+        {
+            const float re = b[(size_t) (2 * k)], im = b[(size_t) (2 * k + 1)], m = std::sqrt (re * re + im * im);
+            if (m > 1e-20f) { b[(size_t) (2 * k)] = re / m; b[(size_t) (2 * k + 1)] = im / m; } else { b[(size_t) (2 * k)] = 1.0f; b[(size_t) (2 * k + 1)] = 0.0f; }
+        }
+        fft.performRealOnlyInverseTransform (b.data());
+        // the envelope back: local RMS over 1 ms -> the wanted envelope
+        cs[0] = 0; for (int i = 0; i < L; ++i) cs[(size_t) i + 1] = cs[(size_t) i] + (double) b[(size_t) i] * b[(size_t) i];
+        for (int i = 0; i < L; ++i)
+        {
+            const int lo = std::max (0, i - W / 2), hi = std::min (L, i + W / 2);
+            const double rms = std::sqrt ((cs[(size_t) hi] - cs[(size_t) lo]) / std::max (1, hi - lo) + 1e-30);
+            h[(size_t) i] = (float) (b[(size_t) i] * env[(size_t) i] / rms);
+        }
+    }
+    double e = 0; for (auto v : h) e += (double) v * v;
+    const float g = (float) (1.0 / std::sqrt (e + 1e-30)); for (auto& v : h) v *= g;
+    return h;
+}
+
+constexpr int kHead = 64, kP1 = 64, kO1 = 7, kP2 = 1024, kO2 = 11, kMax1 = 15;
+struct Fir
+{
+    std::array<float, kHead> head {};
+    int K1 = 0, K2 = 0; std::vector<float> H1, H2;          // partitions k = 1..K: (2 (P + 1)) floats each
+    int len = 0;
+};
+inline std::shared_ptr<const Fir> makeFir (const std::vector<float>& h)
+{
+    auto f = std::make_shared<Fir>(); const int L = (int) h.size(); f->len = L;
+    for (int i = 0; i < kHead && i < L; ++i) f->head[(size_t) i] = h[(size_t) i];
+    auto parts = [&h, L] (int P, int ord, int k0, int k1, std::vector<float>& H)
+    {
+        juce::dsp::FFT fft (ord); std::vector<float> b ((size_t) (4 * P));
+        H.assign ((size_t) std::max (0, k1 - k0 + 1) * (size_t) (2 * (P + 1)), 0.0f);
+        for (int k = k0; k <= k1; ++k)
+        {
+            std::fill (b.begin(), b.end(), 0.0f);
+            for (int i = 0; i < P && k * P + i < L; ++i) b[(size_t) i] = h[(size_t) (k * P + i)];
+            fft.performRealOnlyForwardTransform (b.data(), true);
+            std::copy (b.begin(), b.begin() + 2 * (P + 1), H.begin() + (ptrdiff_t) (k - k0) * 2 * (P + 1));
+        }
+    };
+    f->K1 = std::clamp ((std::min (L, kP2) + kP1 - 1) / kP1 - 1, 0, kMax1);         // taps 64..1023
+    f->K2 = L > kP2 ? (L + kP2 - 1) / kP2 - 1 : 0;                                  // taps 1024..
+    parts (kP1, kO1, 1, f->K1, f->H1); parts (kP2, kO2, 1, f->K2, f->H2);
+    return f;
+}
+// one channel, up to two filters (a cross-fade); x in place
+class Conv
+{
+public:
+    void prepare (int maxLen)
+    {
+        static thread_local juce::dsp::FFT tf1 (kO1), tf2 (kO2); f1 = &tf1; f2 = &tf2;          // (one per thread: offline renders make many engines)
+        prepared = true;
+        n2 = std::max (1, (maxLen + kP2 - 1) / kP2 + 1);
+        X1.assign ((size_t) (kMax1 + 1) * (size_t) (2 * (kP1 + 1)), 0.0f); X2.assign ((size_t) n2 * (size_t) (2 * (kP2 + 1)), 0.0f);
+        win1.assign ((size_t) (2 * kP1), 0.0f); win2.assign ((size_t) (2 * kP2), 0.0f);
+        b1.assign ((size_t) (4 * kP1), 0.0f); b2.assign ((size_t) (4 * kP2), 0.0f); y1.assign ((size_t) (4 * kP1), 0.0f); y2.assign ((size_t) (4 * kP2), 0.0f);
+        for (int k = 0; k < 2; ++k) { o1[k].assign ((size_t) kP1, 0.0f); o2[k].assign ((size_t) kP2, 0.0f); yk[k].assign ((size_t) kP1, 0.0f); }
+        lin.assign ((size_t) (kHead - 1 + kP1), 0.0f);
+        reset();
+    }
+    void reset()
+    {
+        std::fill (X1.begin(), X1.end(), 0.0f); std::fill (X2.begin(), X2.end(), 0.0f); std::fill (win1.begin(), win1.end(), 0.0f); std::fill (win2.begin(), win2.end(), 0.0f);
+        for (int k = 0; k < 2; ++k) { std::fill (o1[k].begin(), o1[k].end(), 0.0f); std::fill (o2[k].begin(), o2[k].end(), 0.0f); }
+        std::fill (lin.begin(), lin.end(), 0.0f); t = 0; b1n = b2n = 0; seen[0] = seen[1] = nullptr;
+    }
+    // g: the weights of fir[0], fir[1] per sample are given by the caller's fade (w0 = 1 - xf, w1 = xf)
+    void process (float* x, int n, const Fir* fa, const Fir* fb, bool fade, float& xf, float step)
+    {
+        const Fir* F[2] = { fa, fb }; const int nf = fade ? 2 : 1;
+        for (int k = 0; k < 2; ++k) if (F[k] != seen[k]) { seen[k] = F[k]; outs (1, k, F[k]); outs (2, k, F[k]); }
+        for (int p = 0; p < n;)
+        {
+            // a chunk up to the next 64 boundary: the 64 direct taps over a linear history, then the partitions' outputs
+            const int i1 = (int) (t & (kP1 - 1)), i2 = (int) (t & (kP2 - 1)), m = std::min (n - p, kP1 - i1);
+            float* lx = lin.data();                                         // lin: 63 past samples + this chunk
+            std::copy (x + p, x + p + m, lx + kHead - 1);
+            for (int k = 0; k < nf; ++k)
+            {
+                float* y = yk[k].data();
+                if (F[k] == nullptr) { std::copy (x + p, x + p + m, y); continue; }
+                const float* a1 = o1[k].data() + i1; const float* a2 = o2[k].data() + i2;
+                for (int i = 0; i < m; ++i) y[i] = a1[i] + a2[i];
+                const auto& h = F[k]->head;
+                for (int q = 0; q < kHead; ++q) { const float g = h[(size_t) q]; const float* src = lx + kHead - 1 - q; for (int i = 0; i < m; ++i) y[i] += g * src[i]; }
+            }
+            for (int i = 0; i < m; ++i)
+            {
+                const float v = x[p + i];
+                win1[(size_t) (kP1 + i1 + i)] = v; win2[(size_t) (kP2 + i2 + i)] = v;
+            }
+            if (fade) for (int i = 0; i < m; ++i) { xf = std::min (1.0f, xf + step); x[p + i] = yk[0][(size_t) i] + xf * (yk[1][(size_t) i] - yk[0][(size_t) i]); }
+            else std::copy (yk[0].begin(), yk[0].begin() + m, x + p);
+            std::copy (lx + m, lx + m + kHead - 1, lx);                    // (the last 63 inputs stay)
+            t += m; p += m;
+            if ((t & (kP1 - 1)) == 0) block (1, F);
+            if ((t & (kP2 - 1)) == 0) block (2, F);
+        }
+    }
+private:
+    void block (int s, const Fir* const* F)
+    {
+        const int P = s == 1 ? kP1 : kP2; auto& win = s == 1 ? win1 : win2; auto& b = s == 1 ? b1 : b2; auto& X = s == 1 ? X1 : X2;
+        auto& fft = s == 1 ? *f1 : *f2; const int nmax = s == 1 ? kMax1 + 1 : n2; auto& bn = s == 1 ? b1n : b2n;
+        std::fill (b.begin(), b.end(), 0.0f); std::copy (win.begin(), win.end(), b.begin());
+        fft.performRealOnlyForwardTransform (b.data(), true);
+        const long long blk = bn++;
+        std::copy (b.begin(), b.begin() + 2 * (P + 1), X.begin() + (ptrdiff_t) ((blk % nmax) * 2 * (P + 1)));
+        std::copy (win.begin() + P, win.end(), win.begin());
+        for (int k = 0; k < 2; ++k) outs (s, k, F[k]);
+    }
+    // the stage's output for the coming block from the spectra so far (also when a filter comes in mid-block: its share at once)
+    void outs (int s, int k, const Fir* f)
+    {
+        const int P = s == 1 ? kP1 : kP2; auto& X = s == 1 ? X1 : X2; auto& fft = s == 1 ? *f1 : *f2;
+        const int nmax = s == 1 ? kMax1 + 1 : n2; const long long blk = (s == 1 ? b1n : b2n) - 1; auto& y = s == 1 ? y1 : y2;
+        auto& o = s == 1 ? o1[k] : o2[k];
+        const int K = f == nullptr ? 0 : (s == 1 ? f->K1 : f->K2);
+        if (K == 0 || blk < 0) { std::fill (o.begin(), o.end(), 0.0f); return; }
+        const auto& H = s == 1 ? f->H1 : f->H2;
+        std::fill (y.begin(), y.end(), 0.0f);
+        for (int q = 1; q <= K; ++q)
+        {
+            const long long xb = blk + 1 - q; if (xb < 0) break;
+            const float* xp = X.data() + (xb % nmax) * 2 * (P + 1); const float* hp = H.data() + (size_t) (q - 1) * 2 * (P + 1);
+            for (int j = 0; j <= P; ++j)
+            {
+                const float ar = xp[2 * j], ai = xp[2 * j + 1], br = hp[2 * j], bi = hp[2 * j + 1];
+                y[(size_t) (2 * j)] += ar * br - ai * bi; y[(size_t) (2 * j + 1)] += ar * bi + ai * br;
+            }
+        }
+        fft.performRealOnlyInverseTransform (y.data());
+        std::copy (y.begin() + P, y.begin() + 2 * P, o.begin());
+    }
+    const Fir* seen[2] { nullptr, nullptr };
+    juce::dsp::FFT* f1 = nullptr; juce::dsp::FFT* f2 = nullptr; int n2 = 1;
+public:
+    bool prepared = false;
+private:
+    std::vector<float> X1, X2, win1, win2, b1, b2, y1, y2; std::array<std::vector<float>, 2> o1, o2;
+    std::vector<float> lin; std::array<std::vector<float>, 2> yk; long long t = 0, b1n = 0, b2n = 0;
+};
+// designs off the audio thread (real time): the newest request per spreader wins; a small cache keeps recent designs
+class Designer : private juce::Thread
+{
+public:
+    static Designer& get() { static Designer d; return d; }
+    struct Key { int L = 0; int shapeQ = 0; unsigned seed = 0; bool operator== (const Key& o) const { return L == o.L && shapeQ == o.shapeQ && seed == o.seed; } };
+    static std::shared_ptr<const Fir> make (const Key& k)
+    {
+        {   const juce::SpinLock::ScopedLockType l (get().cacheLock);
+            for (auto& c : get().cache) if (c.first == k && c.second) { ++stats().hits; return c.second; } }
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        auto f = makeFir (design (k.L, k.shapeQ / 1000.0, k.seed));
+        stats().us += (long long) (1000 * (juce::Time::getMillisecondCounterHiRes() - t0)); ++stats().n;
+        const juce::SpinLock::ScopedLockType l (get().cacheLock);
+        auto& C = get().cache; C[(size_t) (get().cacheNext++ % C.size())] = { k, f };
+        return f;
+    }
+    struct Stats { std::atomic<long long> us { 0 }; std::atomic<int> n { 0 }, hits { 0 }; };
+    static Stats& stats() { static Stats s; return s; }
+    // a request slot owned by one spreader channel
+    struct Req { std::atomic<int> state { 0 }; Key key; std::shared_ptr<const Fir> out; };      // 0 idle, 1 asked, 2 ready
+    void ask (Req* r) { { const juce::SpinLock::ScopedLockType l (qLock); if (std::find (q.begin(), q.end(), r) == q.end()) q.push_back (r); } notify(); }
+    void forget (Req* r)
+    {   // (a spreader going away: out of the queue, and not while its design is being written)
+        for (;;)
+        {
+            { const juce::SpinLock::ScopedLockType l (qLock); q.erase (std::remove (q.begin(), q.end(), r), q.end()); if (busy != r) return; }
+            juce::Thread::sleep (1);
+        }
+    }
+private:
+    Designer() : juce::Thread ("IR Fit build-up") { q.reserve (64); startThread (juce::Thread::Priority::low); }
+    ~Designer() override { stopThread (2000); }
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            Req* r = nullptr; { const juce::SpinLock::ScopedLockType l (qLock); if (! q.empty()) { r = q.front(); q.erase (q.begin()); } busy = r; }
+            if (r == nullptr) { wait (50); continue; }
+            struct Done { Designer& d; ~Done() { const juce::SpinLock::ScopedLockType l (d.qLock); d.busy = nullptr; } } done { *this };
+            if (r->state.load() != 1) continue;
+            const Key k = r->key; auto f = make (k);
+            if (r->state.load() == 1 && r->key == k) { r->out = f; r->state = 2; }
+            else if (r->state.load() == 1) ask (r);                       // (asked again meanwhile)
+        }
+    }
+    juce::SpinLock qLock, cacheLock; std::vector<Req*> q; Req* busy = nullptr;
+    std::array<std::pair<Key, std::shared_ptr<const Fir>>, 64> cache {}; size_t cacheNext = 0;
+};
+}
+
 class Spreader
 {
 public:
-    void prepare (double s) { sr = s; size = 1; while (size < (int) (0.32 * sr) + 8192) size <<= 1; for (auto& b : buf) b.assign ((size_t) size, 0.0f); w = 0; cur[0].clear(); cur[1].clear(); nxt[0].clear(); nxt[1].clear(); x = 1; }
-    void reset() { for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f); }
-    bool active() const { return ! cur[0].empty() || ! nxt[0].empty(); }
+    // (IR Fit 0.3.2) the flat build-up (flatbu): off = the Lab's sparse FIR. realtime: designs come from the designer thread
+    bool flat = false, realtime = false; unsigned seedBase = 777;
+    ~Spreader() { for (auto& r : req) flatbu::Designer::get().forget (&r); }
+    void prepare (double s) { fconv[0].prepared = fconv[1].prepared = false; if (flat || realtime) { fconv[0].prepare ((int) (0.31 * s)); fconv[1].prepare ((int) (0.31 * s)); } fL = -1; fSq = 0; fcur[0].reset(); fcur[1].reset(); fnxt[0].reset(); fnxt[1].reset(); fFade = false; fX = 1; fFirst = true; sr = s; size = 1; while (size < (int) (0.32 * sr) + 8192) size <<= 1; for (auto& b : buf) b.assign ((size_t) size, 0.0f); w = 0; cur[0].clear(); cur[1].clear(); nxt[0].clear(); nxt[1].clear(); x = 1; }
+    void reset() { for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f); fconv[0].reset(); fconv[1].reset(); }
+    bool active() const { return flat ? (fcur[0] != nullptr || fFade || pending()) : (! cur[0].empty() || ! nxt[0].empty()); }
+    void ensureConv() { if (! fconv[0].prepared) { fconv[0].prepare ((int) (0.31 * sr)); fconv[1].prepare ((int) (0.31 * sr)); } }
+    bool pending() const { return req[0].state.load() != 0 || req[1].state.load() != 0; }
     void set (double spreadMs, double shape)
     {
+        if (flat) { setFlat (spreadMs, shape); return; }
+        if (fcur[0] || fFade) { fcur[0].reset(); fcur[1].reset(); fnxt[0].reset(); fnxt[1].reset(); fFade = false; fL = -1; }
         spreadMs = std::clamp (spreadMs, 0.0, 300.0); shape = std::clamp (shape, -1.0, 1.0);
         if (std::abs (spreadMs - sMs) < 0.05 && std::abs (shape - sSh) < 0.002) return;
         sMs = spreadMs; sSh = shape;
@@ -207,10 +450,25 @@ public:
         else { nxt[0] = t[0]; nxt[1] = t[1]; x = 0; fadeOn = true; }
         firstSet = false;
     }
-    void setInstant() { if (fadeOn) { cur[0] = nxt[0]; cur[1] = nxt[1]; nxt[0].clear(); nxt[1].clear(); fadeOn = false; x = 1; } }
+    void setInstant()
+    {
+        if (flat) { poll(); if (fFade) { fcur[0] = fnxt[0]; fcur[1] = fnxt[1]; fnxt[0].reset(); fnxt[1].reset(); fFade = false; fX = 1; } return; }
+        if (fadeOn) { cur[0] = nxt[0]; cur[1] = nxt[1]; nxt[0].clear(); nxt[1].clear(); fadeOn = false; x = 1; }
+    }
     // in place. Block form: the block goes into the history first, then each tap adds its delayed copy over the whole block
     void process (float* L, float* R, int n)
     {
+        if (flat)
+        {
+            poll();
+            if (fcur[0] == nullptr && ! fFade) return;
+            const float st = (float) (1.0 / (0.02 * sr)); float xx = fX;
+            float* io[2] = { L, R };
+            for (int c = 0; c < 2; ++c) { xx = fX; fconv[c].process (io[c], n, fcur[c].get(), fnxt[c].get(), fFade, xx, st); }
+            fX = xx;
+            if (fFade && fX >= 1.0f) { fcur[0] = fnxt[0]; fcur[1] = fnxt[1]; fnxt[0].reset(); fnxt[1].reset(); fFade = false; fX = 1; }
+            return;
+        }
         if (! active() && ! fadeOn) return;
         const int mask = size - 1; const float st = (float) (1.0 / (0.02 * sr));
         float* io[2] = { L, R };
@@ -246,6 +504,36 @@ public:
         if (fadeOn && x >= 1.0f) { cur[0] = nxt[0]; cur[1] = nxt[1]; nxt[0].clear(); nxt[1].clear(); fadeOn = false; }
     }
 private:
+    void setFlat (double spreadMs, double shape)
+    {
+        spreadMs = std::clamp (spreadMs, 0.0, 300.0); shape = std::clamp (shape, -1.0, 1.0);
+        const int L = spreadMs >= 1.0 ? std::max (48, (int) std::lround (spreadMs * 0.001 * sr / 24.0) * 24) : 0;      // (a 0.5 ms grid)
+        const int sq = (int) std::lround (shape * 100.0) * 10;                                                      // (0.01)
+        if (L == fL && sq == fSq) return;
+        fL = L; fSq = sq;
+        if (! fconv[0].prepared) { fconv[0].prepare ((int) (0.31 * sr)); fconv[1].prepare ((int) (0.31 * sr)); }      // (offline engines: on first use)
+        if (L == 0) { req[0].state = 0; req[1].state = 0; std::shared_ptr<const flatbu::Fir> none[2]; apply (none); return; }
+        flatbu::Designer::Key k[2] = { { L, sq, seedBase }, { L, sq, seedBase + 1000 } };
+        if (! realtime) { std::shared_ptr<const flatbu::Fir> f[2] = { flatbu::Designer::make (k[0]), flatbu::Designer::make (k[1]) }; apply (f); return; }
+        for (int c = 0; c < 2; ++c) { req[c].state = 0; req[c].key = k[c]; req[c].state = 1; flatbu::Designer::get().ask (&req[c]); }
+    }
+    void poll()
+    {
+        if (req[0].state.load() == 2 && req[1].state.load() == 2)
+        {
+            std::shared_ptr<const flatbu::Fir> f[2] = { req[0].out, req[1].out };
+            req[0].out.reset(); req[1].out.reset(); req[0].state = 0; req[1].state = 0;
+            apply (f);
+        }
+    }
+    void apply (std::shared_ptr<const flatbu::Fir>* f)
+    {
+        if (fFirst && fcur[0] == nullptr && ! fFade) { fcur[0] = f[0]; fcur[1] = f[1]; fFirst = false; return; }
+        if (fFade) { fcur[0] = fnxt[0]; fcur[1] = fnxt[1]; }           // (a fade still running: from where it was going)
+        fnxt[0] = f[0]; fnxt[1] = f[1]; fFade = true; fX = 0; fFirst = false;
+    }
+    flatbu::Conv fconv[2]; std::shared_ptr<const flatbu::Fir> fcur[2], fnxt[2]; flatbu::Designer::Req req[2];
+    int fL = -1, fSq = 0; bool fFade = false, fFirst = true; float fX = 1;
     struct Tap { int d; float g; }; using Taps = std::vector<Tap>;
     double sr = 48000, sMs = -1, sSh = 0; std::vector<float> buf[2], acc, acc2; int size = 1, w = 0; Taps cur[2], nxt[2]; float x = 1; bool fadeOn = false, firstSet = true;
 };
@@ -357,7 +645,7 @@ public:
             float y[N];
             for (int i = 0; i < N; ++i)
             {
-                cur[i] += std::clamp ((target[i] - cur[i]) * glide, -0.05, 0.05);      // at most 5 % pitch while the size moves
+                cur[i] += std::clamp ((target[i] - cur[i]) * glide, -glideLim, glideLim);      // at most 5 % pitch while the size moves (glideLim: the product sets less)
                 ph[i] += rate[i]; if (ph[i] > (float) (2 * kPi)) ph[i] -= (float) (2 * kPi);
                 const double d = cur[i] + (modDepth > 0 ? modDepth * (1.0 - fastSin (ph[i] - (float) kPi)) * 0.5 : 0.0);
                 const int di = (int) d; const float fr = (float) (d - di);
@@ -411,6 +699,10 @@ private:
     std::array<std::vector<float>, N> buf; int mask = 0, w = 0;
     std::array<std::array<BQ, kBands>, N> filt;
     alignas (32) float sb0[kBands][N] {}, sb1[kBands][N] {}, sb2[kBands][N] {}, sa1[kBands][N] {}, sa2[kBands][N] {}, sz1[kBands][N] {}, sz2[kBands][N] {};
+public:
+    double glideLim = 0.05;                                    // (IR Fit Reverb 0.2.1) the largest pitch shift while a line's length moves
+    double lineLen (int i) const { return cur[i]; }            // (tests)
+private:
     double cur[N] {}, target[N] {}; float ph[N] {}, rate[N] {}, modDepth = 0, modTarget = 0;
     std::vector<float> apBuf[2][4]; int apPos[2][4] {}, apLen[2][4] {}; float apG = 0.5f, apTarget = 0.5f;
     float inGain = 1, fillCur = 0, fillTarget = 0; bool freezeIn = false, configured = false;
@@ -425,6 +717,7 @@ private:
 class Plate
 {
 public:
+    double glideLim = 0.05;                                    // (0.2.1, see FdnCore)
     void prepare (double sampleRate)
     {
         sr = sampleRate; geq.prepare (sr);
@@ -469,7 +762,7 @@ public:
             if ((++cnt & 15) == 0)
             {   // control rate: size, modulation depth, diffusion (an allpass coefficient jump clicks) and the absorption glide
                 // size: at most ~1.5 % pitch on the longest line while it moves (a faster change is heard as a swoop / click)
-                const double lim = 0.015 * 16 / (kDl1[0] * ks);
+                const double lim = std::min (0.015, glideLim) * 16 / (kDl1[0] * ks);
                 scale += std::clamp ((scaleT - scale) * 0.01, -lim, lim);
                 dif += (difT - dif) * 0.01;
                 exc += (excT - exc) * 0.01;
@@ -678,6 +971,7 @@ private:
 class Ambient
 {
 public:
+    double glideLim = 0.05;                                    // (0.2.1, see FdnCore)
     static constexpr int N = 8, kTaps = 16;
     void prepare (double sampleRate)
     {
@@ -748,7 +1042,7 @@ public:
             else if (duck < 1) duck = std::min (1.0f, duck + (float) (1.0 / (0.02 * sr)));
             if ((++cnt & 15) == 0)
             {
-                const double lim = 0.03 * 16 / (kDelayMs[N - 1] * sr / 1000.0);       // (at most a 3 % pitch drift while Size moves)
+                const double lim = std::min (0.03, glideLim) * 16 / (kDelayMs[N - 1] * sr / 1000.0);       // (at most a 3 % pitch drift while Size moves)
                 scale += std::clamp ((scaleT - scale) * 0.01, -lim, lim);
                 exc += (excT - exc) * 0.01; fb += (fbT - fb) * 0.01;
                 for (int i = 0; i < N; ++i) for (int b = 0; b < kBands; ++b)
@@ -839,6 +1133,9 @@ public:
     static constexpr int kEngines = 4;                         // 0 FDN (rooms / halls), 1 plate, 2 spring, 3 ambient
     void prepare (double s) { fdn.prepare (s); fdn2.prepare (s, 400.0); d2L.assign ((size_t) (0.25 * s) + 8, 0.0f); d2R.assign (d2L.size(), 0.0f); d2w = 0; plate.prepare (s); spring.prepare (s); amb.prepare (s); sr = s; spread.prepare (s); spreadH.prepare (s); for (auto& l : xLp) for (auto& b : l) { b.pass (false, kSplitHz, 0.70710678, s); b.reset(); } for (auto& l : xHp) for (auto& b : l) { b.pass (true, kSplitHz, 0.70710678, s); b.reset(); } for (auto& b : bwLp) { b.pass (false, 250.0, 0.70710678, s); b.reset(); } for (auto& b : bwHp) { b.pass (true, 250.0, 0.70710678, s); b.reset(); } }
     void reset() { fdn.reset(); fdn2.reset(); std::fill (d2L.begin(), d2L.end(), 0.0f); std::fill (d2R.begin(), d2R.end(), 0.0f); plate.reset(); spring.reset(); amb.reset(); for (auto& r : ramp) r = 1; spread.reset(); spreadH.reset(); for (auto& l : xLp) for (auto& b : l) b.reset(); for (auto& l : xHp) for (auto& b : l) b.reset(); for (auto& b : bwLp) b.reset(); for (auto& b : bwHp) b.reset(); }
+    double lineLen (int i, bool second = false) const { return second ? fdn2.lineLen (i) : fdn.lineLen (i); }      // (tests)
+    void setRealtime (bool r) { spread.realtime = spreadH.realtime = r; if (r) { spread.ensureConv(); spreadH.ensureConv(); } }        // (IR Fit 0.3.2) the flat build-up's designs off the audio thread
+    void setGlideLimit (double l) { fdn.glideLim = l; fdn2.glideLim = l; plate.glideLim = l; amb.glideLim = l; }      // (0.2.1)
     void rampIn() { for (auto& r : ramp) r = 0; }               // after a reset in the running signal: the input fades in
     void setup (const TailSettings& t, bool instant = false)
     {
@@ -857,9 +1154,10 @@ public:
             dual2 = t.dual;
         }
         splitOn = t.spreadMs >= 1.0;                                 // (always split while Spread is on: a change of the ratio then only crossfades the taps, no path switch)
+        spread.flat = spreadH.flat = t.flatSpread; spreadH.seedBase = 3777;
         spread.set (t.spreadMs, t.shape); if (instant) spread.setInstant();
         spreadH.set (splitOn ? t.spreadMs * t.spreadHi : 0.0, t.shape); if (instant) spreadH.setInstant();
-        bassW = (float) std::clamp (t.bassWidth, 0.0, 1.0);
+        bassW = (float) std::clamp (t.bassWidth, 0.0, 1.0); if (instant || ! configured) bwCur = bassW;
         const int e = juce::jlimit (0, kEngines - 1, t.engine);
         if (instant || ! configured) { eng = e; for (int i = 0; i < kEngines; ++i) w[i] = i == e ? 1.0f : 0.0f; if (e == 3) amb.reset(); }
         else if (e != eng)
@@ -876,8 +1174,35 @@ public:
     }
     void process (const float* inL0, const float* inR0, float* outL, float* outR, int n)
     {
+        if (! offlineThreads || n <= 1024) { processBlock (inL0, inR0, outL, outR, n); return; }
+        if (eng != 0 || w[0] != 1.0f)
+        {   // (an engine other than the FDN, or a crossfade: the usual blocks)
+            for (int p = 0; p < n; p += 1024) { const int m = std::min (1024, n - p); processBlock (inL0 + p, inR0 + p, outL + p, outR + p, m); }
+            return;
+        }
+        // (IR Fit 0.2.3, offline) the build-up in the usual 1024 blocks, then the FDNs over the whole buffer (per sample: the same numbers)
+        bigL.resize ((size_t) n); bigR.resize ((size_t) n);
+        for (int p = 0; p < n; p += 1024)
+        {
+            const int m = std::min (1024, n - p); const float *a, *b;
+            inputStage (inL0 + p, inR0 + p, m, a, b);
+            std::copy (a, a + m, bigL.begin() + p); std::copy (b, b + m, bigR.begin() + p);
+        }
+        core (bigL.data(), bigR.data(), outL, outR, n);
+        outputStage (outL, outR, n);
+    }
+    void processBlock (const float* inL0, const float* inR0, float* outL, float* outR, int n)
+    {
+        const float *inL, *inR; inputStage (inL0, inR0, n, inL, inR);
+        core (inL, inR, outL, outR, n);
+        outputStage (outL, outR, n);
+    }
+private:
+    std::vector<float> bigL, bigR;
+    void inputStage (const float* inL0, const float* inR0, int n, const float*& inL, const float*& inR)
+    {
         // build-up: the input smeared first (Spread / Shape)
-        const float* inL = inL0; const float* inR = inR0;
+        inL = inL0; inR = inR0;
         if (spread.active() && splitOn)
         {   // 0.7.3: split at ~1.5 kHz (Linkwitz-Riley), each band built up over its own time, then added back
             if ((int) sL.size() < n) { sL.resize ((size_t) n); sR.resize ((size_t) n); }
@@ -897,22 +1222,27 @@ public:
             std::copy (inL0, inL0 + n, sL.begin()); std::copy (inR0, inR0 + n, sR.begin());
             spread.process (sL.data(), sR.data(), n); inL = sL.data(); inR = sR.data();
         }
-        core (inL, inR, outL, outR, n);
-        if (bassW < 0.999f)
+    }
+    void outputStage (float* outL, float* outR, int n)
+    {
+        if (bassW < 0.999f || bwCur < 0.999f)
         {   // the side signal split at 250 Hz (Linkwitz-Riley 24 dB/oct, the halves add back flat); its low half turned down:
-            // a narrower low end, as in real rooms
+            // a narrower low end, as in real rooms. (IR Fit Reverb 0.2.1: the amount glides, ~20 ms; a step clicked on a preset)
+            const float k = (float) (1.0 - std::exp (-1.0 / (0.02 * sr)));
             for (int i = 0; i < n; ++i)
             {
+                bwCur += k * (bassW - bwCur); if (std::abs (bassW - bwCur) < 1e-5f) bwCur = bassW;
                 const float m = 0.5f * (outL[i] + outR[i]), sd = 0.5f * (outL[i] - outR[i]);
                 const float lo = bwLp[1].run (bwLp[0].run (sd)), hi = bwHp[1].run (bwHp[0].run (sd));
-                const float s2 = hi + bassW * lo;
+                const float s2 = hi + bwCur * lo;
                 outL[i] = m + s2; outR[i] = m - s2;
             }
         }
     }
+public:
 private:
     static constexpr double kSplitHz = 1500.0;
-    Spreader spread, spreadH; std::vector<float> sL, sR, hL, hR; float bassW = 1; BQ bwLp[2], bwHp[2], xLp[2][2], xHp[2][2]; bool splitOn = false;
+    Spreader spread, spreadH; std::vector<float> sL, sR, hL, hR; float bassW = 1, bwCur = 1; BQ bwLp[2], bwHp[2], xLp[2][2], xHp[2][2]; bool splitOn = false;
     void core (const float* inL, const float* inR, float* outL, float* outR, int n)
     {
         if ((int) tmpL.size() < n) for (auto* v : { &tmpL, &tmpR, &tmp2L, &tmp2R, &tmp3L, &tmp3R }) v->resize ((size_t) n);
@@ -939,8 +1269,9 @@ private:
         }
         if (w[0] > 0 || eng == 0)
         {
-            feed (0, xa, xb); fdn.process (xa, xb, outL, outR, n);
-            if (dual2 || g2c > 1e-4f)
+            feed (0, xa, xb);
+            const bool two = dual2 || g2c > 1e-4f;
+            if (two)
             {   // the second slope: the same input (a little later), its own FDN, added by its level
                 if ((int) o2L.size() < n) { o2L.resize ((size_t) n); o2R.resize ((size_t) n); dIL.resize ((size_t) n); dIR.resize ((size_t) n); }
                 const int ln = (int) d2L.size();
@@ -950,7 +1281,22 @@ private:
                     const int r = (d2w - d2len + ln) % ln; dIL[(size_t) i] = d2L[(size_t) r]; dIR[(size_t) i] = d2R[(size_t) r];
                     if (++d2w >= ln) d2w = 0;
                 }
-                fdn2.process (dIL.data(), dIR.data(), o2L.data(), o2R.data(), n);
+            }
+            if (two && offlineThreads && n >= 32768)
+            {   // (IR Fit 0.2.3, offline renders only) the two FDNs are independent: side by side, same numbers
+                // (the new thread takes this one's floating-point mode: flush-to-zero as the render set it)
+                fenv_t env; fegetenv (&env);
+                std::thread th ([&] { fesetenv (&env); fdn2.process (dIL.data(), dIR.data(), o2L.data(), o2R.data(), n); });
+                fdn.process (xa, xb, outL, outR, n);
+                th.join();
+            }
+            else
+            {
+                fdn.process (xa, xb, outL, outR, n);
+                if (two) fdn2.process (dIL.data(), dIR.data(), o2L.data(), o2R.data(), n);
+            }
+            if (two)
+            {
                 for (int i = 0; i < n; ++i)
                 {
                     g1c += (g1t - g1c) * 0.0005f; g2c += (g2t - g2c) * 0.0005f;
@@ -972,6 +1318,7 @@ private:
     }
 public:
     double sampleRate() const { return fdn.sampleRate(); }
+    bool offlineThreads = false;                               // (renderTail sets it for a whole-buffer render)
 private:
     FdnCore fdn, fdn2; std::vector<float> d2L, d2R, o2L, o2R, dIL, dIR; int d2w = 0, d2len = 0; bool dual2 = false; float g1c = 1, g2c = 0, g1t = 1, g2t = 0;
     Plate plate; Spring spring; Ambient amb; double sr = 48000; int eng = 0; float w[kEngines] { 1, 0, 0, 0 }; bool configured = false;
@@ -1046,7 +1393,7 @@ struct MasterEQ
 {
     static constexpr int NB = 6;
     BQ b[2][NB]; SlopeFilter hp, lp; bool on = true;
-    void set (const EqBand* bands, double hpHz, double lpHz, double sr, bool enabled)
+    void set (const EqBand* bands, double hpHz, double lpHz, double sr, bool enabled, int hpSlope = 1, int lpSlope = 1)      // (RAL 1.2: the cut slopes)
     {
         on = enabled;
         for (int c = 0; c < 2; ++c)
@@ -1058,7 +1405,7 @@ struct MasterEQ
                 else t.peak (e.f, e.q, e.g, sr);
                 t.z1 = b[c][i].z1; t.z2 = b[c][i].z2; b[c][i] = t;
             }
-        hp.set (true, hpHz, 1, sr, hpHz > 20.5); lp.set (false, lpHz, 1, sr, lpHz < 19900);
+        hp.set (true, hpHz, hpSlope, sr, hpHz > 20.5); lp.set (false, lpHz, lpSlope, sr, lpHz < 19900);
     }
     inline float run (float x, int c)
     {
@@ -1090,6 +1437,26 @@ struct Measure
     double t30Wide = 0, edtWide = 0, c80 = 0, d50 = 0, iacc = 0;
     bool valid = false;
 };
+// (1.2) the tail's match to an IR, as the ER's (er::dist): each part scaled so 1 = clearly different, score = 100 exp (-0.55 total).
+// T30 per band (rms of the log ratio; 15 % = 1), EDT (20 % = 1), C80 (3 dB = 1). Both measured from the direct sound.
+struct TailDist { double t30 = 0, edt = 0, c80 = 0, total = 0; int score = 0; bool valid = false; };
+inline TailDist tailDist (const Measure& ir, const Measure& now)
+{
+    TailDist d; if (! ir.valid || ! now.valid) return d;
+    double s = 0; int n = 0;
+    for (int k = 1; k < kMBands - 1; ++k) if (ir.t30[(size_t) k] > 0 && now.t30[(size_t) k] > 0) { const double l = std::log (now.t30[(size_t) k] / ir.t30[(size_t) k]); s += l * l; ++n; }
+    if (n == 0) return d;
+    d.t30 = std::sqrt (s / n) / std::log (1.15);
+    d.edt = ir.edtWide > 0 && now.edtWide > 0 ? std::abs (std::log (now.edtWide / ir.edtWide)) / std::log (1.2) : 0;
+    d.c80 = std::abs (now.c80 - ir.c80) / 3.0;
+    const double W[3] = { 1.5, 1.0, 1.0 }, v[3] = { d.t30, d.edt, d.c80 };
+    double num = 0, den = 0; for (int i = 0; i < 3; ++i) { num += W[i] * v[i] * v[i]; den += W[i]; }
+    d.total = std::sqrt (num / den); d.score = (int) std::lround (100 * std::exp (-0.55 * d.total)); d.valid = true;
+    return d;
+}
+// ER and tail together: the two totals in equal parts
+inline int combinedScore (double erTotal, double tailTotal) { return (int) std::lround (100 * std::exp (-0.55 * std::sqrt (0.5 * (erTotal * erTotal + tailTotal * tailTotal)))); }
+
 // decay time from the backward-integrated energy: fit between a dB and b dB, scaled to 60 dB
 inline double decayFit (const std::vector<double>& edc, double sr, double a, double b)
 {

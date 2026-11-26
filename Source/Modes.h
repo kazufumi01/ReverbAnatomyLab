@@ -301,7 +301,7 @@ public:
             if (! groups[i].name[0]) continue;
             auto r = boxes[i];
             const auto col = (i == 0 && frameFn) ? frameFn() : groups[i].col;
-            g.setColour (col.withAlpha (0.08f)); g.fillRoundedRectangle (r, 8.0f);
+            g.setColour (col.withAlpha (0.08f)); g.fillRoundedRectangle (r, 8.0f); theme::texture (g, r, 8.0f);
             g.setColour (col.withAlpha (0.8f)); g.drawRoundedRectangle (r.reduced (1), 8.0f, 2.0f);
             g.setFont (theme::ui (11.0f, true));
             if (i == 0 && frameFn && ! subFn) g.drawText (groups[i].name, r.withHeight (18).translated (8, 2), juce::Justification::centredLeft);

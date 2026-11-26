@@ -529,9 +529,20 @@ inline EdtSlopes edtDecay (double T30, double r)
     };
     auto t30 = [&] (double rho) { return 2.0 * (timeAt (rho, -35.0) - timeAt (rho, -5.0)); };
     auto edt = [&] (double rho) { return 6.0 * timeAt (rho, -10.0); };
-    double lo = 0.005, hi = 1.0;
-    for (int i = 0; i < 28; ++i) { const double m = 0.5 * (lo + hi); if (edt (m) / t30 (m) > r) hi = m; else lo = m; }
-    const double rho = 0.5 * (lo + hi), s = T30 / std::max (1e-6, t30 (rho));
+    // rho and t30 (rho) depend on r only (T30 just scales them): keep the last few, so a moving Decay
+    // (the same r in every band, a new T30 each block) costs no search (same numbers, bit for bit)
+    struct Memo { double r = -1, rho = 0, t30 = 1; };
+    thread_local Memo memo[16]; thread_local int memoNext = 0;
+    double rho = 0, t30r = 0; bool hit = false;
+    for (auto& m : memo) if (m.r == r) { rho = m.rho; t30r = m.t30; hit = true; break; }
+    if (! hit)
+    {
+        double lo = 0.005, hi = 1.0;
+        for (int i = 0; i < 28; ++i) { const double m = 0.5 * (lo + hi); if (edt (m) / t30 (m) > r) hi = m; else lo = m; }
+        rho = 0.5 * (lo + hi); t30r = t30 (rho);
+        memo[memoNext] = { r, rho, t30r }; memoNext = (memoNext + 1) & 15;
+    }
+    const double s = T30 / std::max (1e-6, t30r);
     o.Ta = rho * s; o.Tb = s; return o;
 }
 inline void coupledSizesMs (const RoomP& R, double& ms1, double& ms2)

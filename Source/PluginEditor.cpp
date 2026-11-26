@@ -172,8 +172,10 @@ const HelpText kHelp[] = {
     { "iTo", "Applies to", "インプットフィルターを ER とテールの両方にかけるか、片方だけか。例：テールだけ低域を切ると、ER の厚みを残したまま残響の濁りを取れます。",
       "Whether the input filter feeds the ER and the tail, or one of them. E.g. cutting lows on the tail only keeps the ER's body while clearing the reverb's mud." },
     { "eqOn", "EQ", "マスター EQ のオン／オフ（リバーブの出力だけにかかる。ドライには効きません）。", "Master EQ on / off (on the reverb output only, not the dry)." },
-    { "eqHP", "High Pass", "マスター EQ のハイパス（12 dB/oct）。", "Master EQ high pass (12 dB/oct)." },
-    { "eqLP", "Low Pass", "マスター EQ のローパス（12 dB/oct）。", "Master EQ low pass (12 dB/oct)." },
+    { "eqHP", "High Pass", "マスター EQ のハイパス。スロープは 6〜48 dB/oct で選べます。", "Master EQ high pass. Choose a slope from 6 to 48 dB/oct." },
+    { "eqLP", "Low Pass", "マスター EQ のローパス。スロープは 6〜48 dB/oct で選べます。", "Master EQ low pass. Choose a slope from 6 to 48 dB/oct." },
+    { "eqLCS", "EQ Low Cut Slope", "マスター EQ のハイパス傾き（6〜48 dB/oct）。", "Slope of the master EQ high pass (6-48 dB/oct)." },
+    { "eqHCS", "EQ High Cut Slope", "マスター EQ のローパス傾き（6〜48 dB/oct）。", "Slope of the master EQ low pass (6-48 dB/oct)." },
     { "eqF", "EQ Freq", "このバンドの周波数（1 = ローシェルフ、6 = ハイシェルフ、2〜5 = ピーク）。グラフの点をドラッグしても動かせます。", "This band's frequency (1 = low shelf, 6 = high shelf, 2-5 = peaks). You can also drag the point in the graph." },
     { "eqG", "EQ Gain", "このバンドのゲイン（±18 dB）。リバーブの出力だけを補正します。", "This band's gain (+-18 dB), on the reverb output only." },
     { "tSrc", "Tail Source", "テールの作り方（ER の SOURCE と同じ並び）。ROOM＝ER の部屋（大きさ・壁と床の材質）から帯域ごとの残響時間を計算し、ALGO を鳴らす（Eyring の式＋空気の吸収）。ALGO＝Decay と曲線を自由に決めるアルゴリズム（FDN／プレート）。IR＝読み込んだ IR の残響を畳み込み。IR+ALGO＝はじめは IR、IR -> ALGO の時間から ALGO に引き継ぐ（IR の質感と、アルゴリズムの揺れ・長さの自由を両立）。",
@@ -264,7 +266,7 @@ MainView::MainView (ERProcessor& p)
       tSrcSeg (ph), irtRevSeg (ph, "irtRev", { "Off", "On" }), irtAutoSeg (ph, "irtAuto", { "Off", "On" }),
       tEngSeg (ph, "tEng", { "Hall", "Plate", "Spring", "Ambient" }), rtModeSeg (ph, "rtMode", { "EQ", "Multiband" }), freezeSeg (ph, "tFreeze", { "Off", "On" }), erOnSeg (ph, "erOn", { "Off", "On" }), tOnSeg (ph, "tOn", { "Off", "On" }),
       outModeSeg (ph, "outMode", { "Stereo", "Mono" }), iToSeg (ph, "iTo", { "ER + Tail", "Tail", "ER" }), eqOnSeg (ph, "eqOn", { "Off", "On" }),
-      inModeBox (ph, "inMode"), iLCsBox (ph, "iLCs"), iHCsBox (ph, "iHCs"), tLCsBox (ph, "tLCs"), tHCsBox (ph, "tHCs"),
+      inModeBox (ph, "inMode"), iLCsBox (ph, "iLCs"), iHCsBox (ph, "iHCs"), tLCsBox (ph, "tLCs"), tHCsBox (ph, "tHCs"), eqLCSBox (ph, "eqLCS"), eqHCSBox (ph, "eqHCS"),
       wallA2 (ph, "wall"), floorA2 (ph, "floor"), wallB2 (ph, "rbWall"), floorB2 (ph, "rbFloor"), shapeA2 (ph, "shape"), shapeB2 (ph, "rbShape"),
       dkModeSeg (ph, "dkMode", { "Off", "Single", "Multi", "Spectral" }), dkToSeg (ph, "dkTo", { "ER + Tail", "Tail" }), gtOnSeg (ph, "gtOn", { "Off", "On" }), gtKeySeg (ph, "gtKey", { "Input", "Reverb" }),
       dynMeter (ph), modScope (ph),
@@ -273,10 +275,14 @@ MainView::MainView (ERProcessor& p)
     restoreLastView();       // (0.10.13) a new instance starts with the view the last one was left in
     theme::adjText = (float) (double) proc.uiState.getProperty ("adjText", ZoomPrefs::get ("rvlab.adjText", 0.0));
     theme::adjBright = (float) (double) proc.uiState.getProperty ("adjBright", ZoomPrefs::get ("rvlab.adjBright", 0.0));
-    theme::adjContrast = (float) (double) proc.uiState.getProperty ("adjContrast", ZoomPrefs::get ("rvlab.adjContrast", 0.0));
+    theme::adjContrast = (float) (double) proc.uiState.getProperty ("adjContrast2", ZoomPrefs::get ("rvlab.adjContrast2", 0.0));
     applySkin ((int) proc.uiState.getProperty ("skin", (int) ZoomPrefs::get ("rvlab.skinV2", 9)));       // (0.10.12) the default look: Soft Dusk, 20 % dimmer
     setLookAndFeel (&lnf);
     zoom.setSkin = [this] (int i) { applySkin (i); };
+    addAndMakeVisible (utilityBtn);
+    utilityBtn.setButtonText (juce::String::fromUTF8 ("\xe2\x80\xa6"));
+    utilityBtn.getProperties().set ("fontPx", 16.0);
+    utilityBtn.onClick = [this] { showUtilityMenu(); };
     // section presets (ER / TAIL / IO / EQ) and the tail's own IR
     addAndMakeVisible (secBtn); addChildComponent (tIrBtn); addChildComponent (tIrClearBtn);
     secBtn.onClick = [this] { showSectionMenu(); };
@@ -351,7 +357,30 @@ MainView::MainView (ERProcessor& p)
             {
                 juce::PopupMenu m; m.setLookAndFeel (&lnf);
                 m.addItem (1, ph.tr ("ER だけ ALGO に", "ER only -> ALGO")); m.addItem (2, ph.tr ("TAIL だけ ALGO に", "TAIL only -> ALGO")); m.addItem (3, ph.tr ("ER と TAIL を ALGO に", "Both -> ALGO"));
-                m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&toAlgo[i]), [this, i] (int r) { if (r > 0) convertCard (i, r); });
+                if (i >= 2)
+                {   // (1.2) the IR rebuilt as a room (these were on the right-hand monitor's IR analysis)
+                    m.addSeparator();
+                    m.addItem (4, ph.tr ("ER を部屋で再現（ROOM：鏡像法で推定）", "ER -> ROOM (image-source fit)"));
+                    m.addItem (5, ph.tr ("TAIL を部屋で再現（ROOM：残響時間から推定）", "TAIL -> ROOM (fitted to the reverb time)"));
+                }
+                m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&toAlgo[i]), [this, i] (int r)
+                {
+                    if (r >= 1 && r <= 3) { convertCard (i, r); return; }
+                    if (r != 4 && r != 5) return;
+                    const int s = i - 2; const bool er = r == 4;
+                    proc.undo.beginNewTransaction();
+                    ph.setGesture (er ? "erIrSel" : "tIrSel", (float) s);
+                    juce::Component::SafePointer<MainView> safe (this);
+                    auto go = std::make_shared<std::function<void (int)>>();
+                    *go = [safe, s, er, go] (int left)
+                    {   // the ER's analysis follows its slot: wait for it (up to ~3 s)
+                        if (safe == nullptr) return;
+                        auto& P = safe->proc; const auto T = P.target();
+                        if (er && ! (T && T->valid && P.tgtSlot == s && P.analysing.load() == 0) && left > 0) { juce::Timer::callAfterDelay (100, [go, left] { (*go) (left - 1); }); return; }
+                        safe->info.doSend (er ? 3 : 13);
+                    };
+                    (*go) (30);
+                });
             };
             setHelp (sendEr[i], "ER", "ER（初期反射）をこのソースから作ります。点灯＝使用中、もう一度押すと消灯して ALGO に戻ります。ER は 1 つのソースだけ。", "Make the ER (early reflections) from this source. Lit = in use; press again to go back to ALGO. Only one source feeds the ER.");
             setHelp (toAlgo[i], "-> ALGO", "このソースの響きを ALGO のパラメーターに写します。押す＝点灯している送り先を変換（どれも点灯していなければ ER と TAIL の両方）。長押し／右クリックで ER だけ・TAIL だけを選べます。変換後はその送り先が ALGO になるので、ソースの ER／TAIL を押し直すと元の音と聴き比べられます。Undo で戻せます。",
@@ -555,7 +584,7 @@ MainView::MainView (ERProcessor& p)
         auto& i4 = dv ("iTilt", "Tilt", [] (float v) { return fmtDb (v); });
         vals["inW"]->dimmed = [this] { return (int) ph.value ("inMode") != 0; };
         pageComps[3] = { &i1, &i2, &i3, &i4, &inModeBox, &outModeSeg, &iLCsBox, &iHCsBox, &iToSeg };
-        pageComps[4] = { &eqOnSeg, &eqFlatBtn };
+        pageComps[4] = { &eqOnSeg, &eqFlatBtn, &eqLCSBox, &eqHCSBox };
         {   // 0.6.0: DYN
             auto db0 = [] (float v) { return fmtDb (v, 0); };
             auto& k1 = dv ("dkDepth", "Depth", [] (float v) { return fmtDb (-v, 1); }); auto& k2 = dv ("dkThr", "Threshold", db0);
@@ -570,7 +599,7 @@ MainView::MainView (ERProcessor& p)
             addAndMakeVisible (dynMeter);
             setHelp (dynMeter, "Ducking / gate meter", "いまのダッキング量（帯域ごと、dB）とゲートの開き具合。Single は 1 本、Multi は 2〜5 帯域、Spectral は半オクターブ 17 帯域。",
                      "How much the reverb is ducked now (per band, dB) and how open the gate is. Single: one bar, Multi: 2-5 bands, Spectral: 17 half-octave bands.");
-            pageComps[5] = { &k1, &k2, &k3, &k4, &k5, &q1, &q2, &q3, &dkModeSeg, &dkToSeg, &gtOnSeg, &gtKeySeg, &dynMeter };
+            pageComps[5] = { &k1, &k2, &k3, &k4, &k5, &q1, &q2, &q3, &dkModeSeg, &dkToSeg, &gtOnSeg, &gtKeySeg };      // the meter: in the six-panel monitor (layoutMonitors)
         }
         {   // 0.6.0: MOD
             auto hz = [] (float v) { return v < 1 ? juce::String (v, 2) + " Hz" : juce::String (v, 1) + " Hz"; };
@@ -598,7 +627,9 @@ MainView::MainView (ERProcessor& p)
                      "What LFO 1, LFO 2 (-1..+1) and the envelope (the input's level, 0..1) are doing now. The matrix's 4 slots send them to destinations by an amount (+/- %).");
         }
         {   // IR TAIL
-            auto& a1 = dv ("irtX", "Tail Start", ms); auto& a2 = dv ("irtLen", "Length", [] (float v) { return juce::String (v, 2) + " s"; });
+            auto& a1 = dv ("irtX", "Tail Start", ms);
+            a1.dimmed = [this] { return std::abs (proc.irTailStartMs() - ph.value ("irtX")) > 0.01; };      // (1.2) the ER window decides it (same IR as the ER)
+            auto& a2 = dv ("irtLen", "Length", [] (float v) { return juce::String (v, 2) + " s"; });
             auto& a3 = dv ("irtSt", "Stretch", pct); auto& a4 = dv ("irtLvl", "IR Level", [] (float v) { return fmtDb (v); });
             auto xs = [] (float v) { return juce::String (v, 2) + "x"; };
             auto& a5 = dv ("irtDL", "Decay Low", xs); auto& a6 = dv ("irtDM", "Decay Mid", xs); auto& a7 = dv ("irtDH", "Decay High", xs);
@@ -710,16 +741,22 @@ MainView::MainView (ERProcessor& p)
                  "The filter before the reverb (not on the dry). L / H sideways = frequency, wheel = slope, T up / down = tilt (around 1 kHz).");
         eqFlatBtn.onClick = [this] { flatEQ(); };
         tools.onRtFlat = [this] { flatRT(); }; tools.onEqFlat = [this] { flatEQ(); };
+        for (auto* b : { &srcVcBtn, &srcRtFlatBtn, &srcEqFlatBtn }) { addChildComponent (*b); b->getProperties().set ("fontPx", 9.5); srcComps.push_back (b); }
+        srcVcBtn.onClick = [this] { proc.resetVoiceColor(); };
+        srcRtFlatBtn.onClick = [this] { flatRT(); }; srcEqFlatBtn.onClick = [this] { flatEQ(); };
+        setHelp (srcVcBtn, "Reset VOICE / COLOR", "VOICE と COLOR を初期値に戻します（IR をそのままの形で聴いて比べるため。Undo で戻せます）。", "Puts VOICE and COLOR back to their defaults (to hear and compare the IR as it is; undoable).");
+        setHelp (srcRtFlatBtn, "RT flat", "周波数ごとのリバーブタイムを平ら（全帯域 Decay どおり）にします。", "Makes the reverb time flat (every band at the Decay).");
+        setHelp (srcEqFlatBtn, "EQ flat", "マスター EQ を平らにします。", "Makes the master EQ flat.");
         addChildComponent (tools);
         setHelp (tools, "Monitor tools", "追加：何もない所をダブルクリックしたときに足す点（EQ のバンドか RT の点）。点は使うまで表示しません（ダブルクリックで点を消す）。RT フラット＝全帯域 100 %、EQ フラット＝全バンド 0 dB・ローカット／ハイカットなし。↶↷＝取り消し／やり直し。EQ の目盛りは右上の値をクリックで選べます。",
                  "Add: what a double-click on an empty spot adds (an EQ band or an RT point). Points stay hidden until used (double-click a point to remove it). RT flat = 100 % everywhere, EQ flat = every band 0 dB, no low / high cut. Undo / redo. Click the EQ scale's top value to choose the scale.");
         for (auto* c : std::initializer_list<juce::Component*> { &erfGraph, &tfGraph, &combo, &layerBar, &swapBtn, &eqFlatBtn }) addAndMakeVisible (c);
         setHelp (combo, "RT + EQ", "周波数ごとのリバーブタイム（青、左の目盛り＝Decay に対する %）とマスター EQ（黄、右の目盛り＝dB）を同じ画面で。RT の 100 % は上から 1/4、EQ の 0 dB は中央。青い四角＝測った T30、白い丸＝EDT。右クリックで小窓を閉じます。",
                  "Reverb time per frequency (blue, left scale = % of Decay) and the master EQ (yellow, right scale = dB) on one plot. RT 100 % sits a quarter down, EQ 0 dB in the middle. Blue squares = measured T30, white circles = EDT. Right-click closes the small window.");
-        for (auto* c : std::initializer_list<juce::Component*> { &tabs, &rtGraph, &inGraph, &eqGraph, &measure, &tEngSeg, &rtModeSeg, &freezeSeg, &erOnSeg, &tOnSeg, &outModeSeg, &bypBtn, &wetBtn, &iToSeg, &eqOnSeg, &inModeBox, &iLCsBox, &iHCsBox })
+        for (auto* c : std::initializer_list<juce::Component*> { &tabs, &rtGraph, &inGraph, &eqGraph, &measure, &tEngSeg, &rtModeSeg, &freezeSeg, &erOnSeg, &tOnSeg, &outModeSeg, &bypBtn, &wetBtn, &iToSeg, &eqOnSeg, &inModeBox, &iLCsBox, &iHCsBox, &eqLCSBox, &eqHCSBox })
             addAndMakeVisible (c);
         for (auto* sg : { &tEngSeg, &rtModeSeg, &freezeSeg, &erOnSeg, &tOnSeg, &outModeSeg, &iToSeg, &eqOnSeg }) if (auto* h = helpFor (sg->paramID)) setHelp (*sg, h->t, h->ja, h->en);
-        for (auto* c : { &inModeBox, &iLCsBox, &iHCsBox }) if (auto* h = helpFor (c->paramID)) setHelp (*c, h->t, h->ja, h->en);
+        for (auto* c : { &inModeBox, &iLCsBox, &iHCsBox, &eqLCSBox, &eqHCSBox }) if (auto* h = helpFor (c->paramID)) setHelp (*c, h->t, h->ja, h->en);
         setHelp (rtGraph, "Reverb time", "周波数ごとのリバーブタイム（RT60）。水色の線が設定、橙の点が実際に測った T30、白い丸が EDT（最初の 10 dB の減り方。聞こえる響きの長さに近い）。",
                  "Reverb time (RT60) per frequency. The cyan line is the setting, the orange dots the measured T30, the white circles the EDT (the first 10 dB of decay, close to the length you hear).");
         setHelp (measure, "Measured", "いまの設定のリバーブ全体（ER＋テール＋マスター EQ）にインパルスを入れて測った値。T30＝−5〜−35 dB の傾きから求めた残響時間、EDT＝最初の 10 dB、C80＝最初の 80 ms とそれ以降のエネルギー比（明瞭さ、+ほど明瞭）、D50＝最初の 50 ms の割合（言葉の明瞭さ）、IACC＝左右の似かた（小さいほど広い）。",
@@ -734,6 +771,7 @@ MainView::MainView (ERProcessor& p)
         inModeBox.setItems ({ "Stereo", "Mono (L+R)", "Left only", "Right only" });
         const juce::StringArray sl { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
         iLCsBox.setItems ({ "6", "12", "18", "24", "36", "48" }); iHCsBox.setItems ({ "6", "12", "18", "24", "36", "48" }); (void) sl;
+        eqLCSBox.setItems ({ "HP 6 dB", "HP 12 dB", "HP 18 dB", "HP 24 dB", "HP 36 dB", "HP 48 dB" }); eqHCSBox.setItems ({ "LP 6 dB", "LP 12 dB", "LP 18 dB", "LP 24 dB", "LP 36 dB", "LP 48 dB" });
     }
     setHelp (r2pBtn, "ROOM -> ALGO", "いまの部屋の ER に合わせて ALGO の 8 つのパラメーターを求め、ALGO に切り替えます（VOICE・COLOR はそのまま）。部屋の響きを、ビンテージ機のような少ないパラメーターでどこまで描けるかを確かめられます。Undo で戻せます。",
              "Fits the eight ALGO parameters to the current room's ER and switches to ALGO (VOICE and COLOR stay). Shows how far a room can be drawn with the few parameters of a vintage unit. Undo goes back.");
@@ -849,8 +887,8 @@ void MainView::saveLastView()
 }
 void MainView::applyLookAdjust()
 {
-    proc.uiState.setProperty ("adjText", (double) theme::adjText, nullptr); proc.uiState.setProperty ("adjBright", (double) theme::adjBright, nullptr); proc.uiState.setProperty ("adjContrast", (double) theme::adjContrast, nullptr);
-    ZoomPrefs::set ("rvlab.adjText", theme::adjText); ZoomPrefs::set ("rvlab.adjBright", theme::adjBright); ZoomPrefs::set ("rvlab.adjContrast", theme::adjContrast);
+    proc.uiState.setProperty ("adjText", (double) theme::adjText, nullptr); proc.uiState.setProperty ("adjBright", (double) theme::adjBright, nullptr); proc.uiState.setProperty ("adjContrast2", (double) theme::adjContrast, nullptr);
+    ZoomPrefs::set ("rvlab.adjText", theme::adjText); ZoomPrefs::set ("rvlab.adjBright", theme::adjBright); ZoomPrefs::set ("rvlab.adjContrast2", theme::adjContrast);
     theme::setSkin (theme::current); lnf.apply(); sendLookAndFeelChange(); repaint();
 }
 
@@ -1068,6 +1106,9 @@ void MainView::paint (juce::Graphics& g)
     const int vm = viewMode();
     if (vm == 2) { g.fillAll (juce::Colour (0xff1c1d20)); return; }        // the remote draws itself
     g.setColour (theme::header); g.fillRect (0, 0, getWidth(), 50);
+    // (1.2) the surface texture (uiState "bgTex": 0 off, 1 grain, 2 brushed, 3 weave): on the header and the panels' grounds, never on graphs or text
+    theme::texType = juce::jlimit (0, 3, (int) proc.uiState.getProperty ("bgTex", juce::SystemStats::getEnvironmentVariable ("RVLAB_TEX", "2").getIntValue()));
+    theme::texture (g, juce::Rectangle<float> (0, 0, (float) getWidth(), 50.0f), 0.0f);
     g.setColour (theme::line); g.drawHorizontalLine (50, 0, (float) getWidth());
     if (vm != 0)
     {
@@ -1080,7 +1121,7 @@ void MainView::paint (juce::Graphics& g)
     const int src = (int) ph.value ("src");
     auto group = [&] (juce::Rectangle<int> r, const juce::String& t)
     {
-        g.setColour (theme::panel); g.fillRoundedRectangle (r.toFloat(), 6.0f);
+        g.setColour (theme::panel); g.fillRoundedRectangle (r.toFloat(), 6.0f); theme::texture (g, r.toFloat(), 6.0f);
         g.setColour (theme::line); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 6.0f, 1.0f);
         g.setColour (theme::muted); g.setFont (theme::ui (11.0f, true)); g.drawText (t, r.getX() + 12, r.getY() + 6, r.getWidth() - 20, 16, juce::Justification::centredLeft);
     };
@@ -1089,7 +1130,7 @@ void MainView::paint (juce::Graphics& g)
     // the REVERB screen: one panel per column (the titles above them); a thin line splits SOURCE from VOICE
     auto column = [&] (juce::Rectangle<int> r, bool split, juce::Colour c, const juce::String& title = {})
     {   // each part in its own colour: a tinted ground, a coloured frame and title strip
-        g.setColour (theme::panel); g.fillRoundedRectangle (r.toFloat(), 6.0f);
+        g.setColour (theme::panel); g.fillRoundedRectangle (r.toFloat(), 6.0f); theme::texture (g, r.toFloat(), 6.0f);
         g.setColour (c.withAlpha (0.07f)); g.fillRoundedRectangle (r.toFloat(), 6.0f);
         g.setColour (c.withAlpha (0.16f)); g.fillRoundedRectangle (r.toFloat().withHeight ((float) kGT), 6.0f);
         g.setColour (c.withAlpha (0.75f)); g.drawRoundedRectangle (r.toFloat().reduced (0.75f), 6.0f, 1.5f);
@@ -1172,7 +1213,7 @@ void MainView::paint (juce::Graphics& g)
             {
                 g.setColour (theme::muted); g.setFont (theme::ui (10.0f));
                 g.drawText (juce::String (irEnvLen[slot], 2) + " s", x, r.getY() + kGT + 28, lw, 14, juce::Justification::centredRight);
-                const juce::Rectangle<float> pr ((float) x, (float) (r.getY() + kGT + 45), (float) lw, 52.0f);
+                const juce::Rectangle<float> pr ((float) x, (float) (r.getY() + kGT + 45), (float) lw, 30.0f);      // (1.2: lower, the buttons go under it)
                 g.setColour (theme::bg.withAlpha (0.55f)); g.fillRoundedRectangle (pr, 3.0f);
                 if (env.size() > 2)
                 {
@@ -1184,7 +1225,7 @@ void MainView::paint (juce::Graphics& g)
                 }
                 if (headLit (slot) && irEnvLen[slot] > 0.01)
                 {   // where the head hands over to the body: the direct sound + IR Tail Start + hand-over
-                    const double t = irEnvT0[slot] + (ph.value ("irtX") + ph.value ("irtB")) / 1000.0;
+                    const double t = irEnvT0[slot] + (proc.irTailStartMs() + ph.value ("irtB")) / 1000.0;
                     const float mx = pr.getX() + pr.getWidth() * (float) std::min (1.0, t / irEnvLen[slot]);
                     g.setColour (theme::direct); g.drawLine (mx, pr.getY(), mx, pr.getBottom(), 1.5f);
                     g.setFont (theme::ui (9.5f, true)); g.drawText ("HEAD | BODY", (int) mx + 3, (int) pr.getY() + 1, 80, 12, juce::Justification::centredLeft);
@@ -1270,7 +1311,7 @@ void MainView::paint (juce::Graphics& g)
     // the spectrum monitor's frame (the echogram draws its own)
     if (! specBox.isEmpty())
     {
-        g.setColour (theme::panel); g.fillRoundedRectangle (specBox.toFloat(), 6.0f);
+        g.setColour (theme::panel); g.fillRoundedRectangle (specBox.toFloat(), 6.0f); theme::texture (g, specBox.toFloat(), 6.0f);
         g.setColour (specMain() ? theme::line : theme::line.withAlpha (0.7f)); g.drawRoundedRectangle (specBox.toFloat().reduced (0.5f), 6.0f, 1.0f);
     }
     // ER meter in the header
@@ -1294,12 +1335,13 @@ void MainView::resized()
     zoom.setBounds (198, 14, 44, 22); undoBtn.setBounds (246, 13, 24, 24); redoBtn.setBounds (272, 13, 24, 24);
     presetBox.setBounds (304, 12, 200, 26); prevP.setBounds (508, 12, 24, 26); nextP.setBounds (534, 12, 24, 26);
     viewBtn.setVisible (false); placeViewButtons (564, 12, 26);
-    lockBtn.setBounds (564, 12, 78, 26); lockBtn.toFront (false);
+    utilityBtn.setBounds (710, 12, 34, 26);          // where the IR buttons were (564 is the Edit / Remote pair)
+    lockBtn.setBounds (564, 12, 78, 26); lockBtn.setVisible (false); lockBtn.toFront (false);
     { const int n = proc.lockedIds().size(); lockBtn.setButtonText (ph.tr ("ロック", "Lock") + (n > 0 ? " " + juce::String (n) : juce::String())); lockBtn.setToggleState (n > 0, juce::dontSendNotification); }
-    irPrev.setBounds (710, 12, 20, 26); loadBtn.setBounds (732, 12, 50, 26); irNext.setBounds (784, 12, 20, 26);
+    irPrev.setBounds (710, 12, 20, 26); irPrev.setVisible (false); loadBtn.setBounds (732, 12, 50, 26); loadBtn.setVisible (false); irNext.setBounds (784, 12, 20, 26); irNext.setVisible (false);
     for (auto* b : { &irPrev, &irNext }) b->getProperties().set ("fontPx", 9.0);
-    cmpBtn.setBounds (806, 12, 42, 26); lookBtn.setBounds (852, 12, 40, 26); exportBtn.setBounds (896, 12, 52, 26);       // (0.10.12) 表示 (look knobs) left of the export
-    langBtn.setBounds (952, 12, 36, 26);
+    cmpBtn.setBounds (806, 12, 42, 26); cmpBtn.setVisible (false); lookBtn.setBounds (852, 12, 40, 26); lookBtn.setVisible (false); exportBtn.setBounds (896, 12, 52, 26); exportBtn.setVisible (false);       // (0.10.12) 表示 (look knobs) left of the export
+    langBtn.setBounds (952, 12, 36, 26); langBtn.setVisible (false); undoBtn.setVisible (false); redoBtn.setVisible (false);
     // monitors
     monArea = { 12, 58, kRevW - 24, 384 };
     // the deck under them (the deck chooser on its left): the main controls, large
@@ -1344,6 +1386,11 @@ void MainView::resized()
         wetBtn.setBounds (segAt (gOut, 2, 1, 1).reduced (0, 3)); bypBtn.setBounds (segAt (gOut, 2, 2, 1).reduced (0, 3));
         eqOnSeg.setBounds (segAt (gOut, 0, 2, 1)); eqFlatBtn.setBounds (segAt (gOut, 1, 2, 1));
         eqFlatBtn.setButtonText (ph.tr ("フラット", "Flat")); eqFlatBtn.getProperties().set ("fontPx", 10.0);
+        {   // the master EQ's cut slopes: one line under EQ / Flat / Bypass, across the three columns (row 3 would leave the panel)
+            auto r = segAt (gOut, 0, 2, 3); r.setY (r.getBottom() + 4);
+            r.setBottom (std::min (r.getBottom(), gOut.getBottom() - 2));
+            eqLCSBox.setBounds (r.removeFromLeft ((r.getWidth() - 4) / 2)); r.removeFromLeft (4); eqHCSBox.setBounds (r);
+        }
     }
     // INPUT: into the reverb only (the dry stays)
     {
@@ -1534,7 +1581,7 @@ void MainView::paintReverbPages (juce::Graphics& g, int page)
 {
     auto group = [&] (juce::Rectangle<int> r, const juce::String& t)
     {
-        g.setColour (theme::panel); g.fillRoundedRectangle (r.toFloat(), 6.0f);
+        g.setColour (theme::panel); g.fillRoundedRectangle (r.toFloat(), 6.0f); theme::texture (g, r.toFloat(), 6.0f);
         g.setColour (theme::line); g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 6.0f, 1.0f);
         g.setColour (theme::muted); g.setFont (theme::ui (10.5f, true)); g.drawFittedText (t, r.getX() + 10, r.getY() + 3, r.getWidth() - 16, 14, juce::Justification::centredLeft, 1, 0.8f);
     };
@@ -1558,10 +1605,7 @@ void MainView::paintReverbPages (juce::Graphics& g, int page)
         group (gDuck, ph.tr ("ダッキング（ドライが鳴る間リバーブを下げる）", "DUCKING (the reverb steps back under the dry)"));
         group (gGate, ph.tr ("ゲート", "GATE"));
         label (dkToSeg, ph.tr ("かける先", "Applies to")); label (gtOnSeg, "Gate"); label (gtKeySeg, ph.tr ("キー", "Key"));
-        group (gDynInfo, ph.tr ("メーター", "METER"));
-        note ({ gDynInfo.getX() + 10, gDynV.getBottom() + 6, gDynInfo.getWidth() - 20, gDynInfo.getBottom() - gDynV.getBottom() - 10 },
-              ph.tr ("ボーカルや主旋律が鳴っている間だけ残響を下げ、隙間で戻す。Multi は帯域ごと、Spectral は半オクターブごとに、ドライと重なる帯域だけ下げます。",
-                     "Lowers the reverb while the vocal or lead plays and lets it back in the gaps. Multi works per band, Spectral per half-octave: only where the dry overlaps."), 3);
+        // (1.2) the meter moved to the six-panel monitor: its place here stays empty
         return;
     }
     if (page == 6)
@@ -1761,7 +1805,7 @@ void MainView::layoutMonitors()
         if (deckView() != 1) srcFocus = -1;
         else if (srcFocus < 0) srcFocus = (int) ph.proc.uiState.getProperty ("srcFocusT", -1);   // (test hook)
         roomView.slot = srcFocus >= 0 && srcFocus < 2 ? srcFocus : -1; info.focusIr = srcFocus >= 2 ? srcFocus - 2 : -1;
-        if (srcFocus >= 0 && nPanes >= 3)
+        if (srcFocus >= 0 && nPanes >= 3 && want[2] < 0)          // (1.2) only while that pane is on Auto: a view chosen by hand stays
         {
             const int v = srcFocus < 2 ? 3 : 4;
             for (int i = 2; i < nPanes; ++i) if (want[i] == v) want[i] = -1;
@@ -1808,21 +1852,28 @@ void MainView::layoutMonitors()
         {
             rtGraph.tiled = eqGraph.tiled = (layerBar.layer() == 5);
             if (layerBar.layer() == 5)
-            {   // (0.10.16) six panels: input, ER, tail filters above; reverb time, master EQ below (the last cell is empty)
+            {   // (0.10.16) six panels: input, ER, tail filters above; reverb time, master EQ, ducking meter below
                 const int w3 = (inner.getWidth() - 8) / 3, h2 = (inner.getHeight() - 4) / 2;
-                NodeGraph* cells[6] = { &inGraph, &erfGraph, &tfGraph, &rtGraph, &eqGraph, nullptr };
-                int k = -1; for (int q = 0; q < 6; ++q) if (gr == cells[q]) k = q;
+                NodeGraph* cells[5] = { &inGraph, &erfGraph, &tfGraph, &rtGraph, &eqGraph };
+                int k = -1; for (int q = 0; q < 5; ++q) if (gr == cells[q]) k = q;
                 if (k >= 0) { gr->setBounds (inner.getX() + (k % 3) * (w3 + 4), inner.getY() + (k / 3) * (h2 + 4), w3, h2); gr->setVisible (true); continue; }
                 gr->setBounds (inner); gr->setVisible (false); continue;
             }
             gr->setBounds (inner); gr->setVisible (gr == activeGraph());
         }
+        if (layerBar.layer() == 5)
+        {
+            const int w3 = (inner.getWidth() - 8) / 3, h2 = (inner.getHeight() - 4) / 2;
+            dynMeter.setBounds (inner.getX() + 2 * (w3 + 4), inner.getY() + h2 + 4, w3, h2);
+            dynMeter.setVisible (true);
+        }
+        else dynMeter.setVisible (false);
         activeGraph()->repaint();
         if (layerBar.layer() == 5) for (auto* gr : { static_cast<NodeGraph*> (&erfGraph), static_cast<NodeGraph*> (&tfGraph), static_cast<NodeGraph*> (&rtGraph), static_cast<NodeGraph*> (&eqGraph) }) gr->repaint();
     }
     else
     {
-        tools.setVisible (false); layerBar.setVisible (false);
+        tools.setVisible (false); layerBar.setVisible (false); dynMeter.setVisible (false);
         for (auto* gr : { static_cast<NodeGraph*> (&rtGraph), static_cast<NodeGraph*> (&eqGraph), static_cast<NodeGraph*> (&inGraph), static_cast<NodeGraph*> (&erfGraph), static_cast<NodeGraph*> (&tfGraph), static_cast<NodeGraph*> (&combo) }) gr->setVisible (false);
     }
     // echogram
@@ -1887,6 +1938,12 @@ int MainView::deckView() const { return viewMode() == 0 ? juce::jlimit (0, 3, (i
 void MainView::setDeckView (int v)
 {
     proc.uiState.setProperty ("deckView", juce::jlimit (0, 3, v), nullptr);
+    if (v == 2)
+    {
+        // Dynamic controls always open the six-panel monitor layout; the meter stays in the last pane.
+        proc.uiState.setProperty ("layer", 5, nullptr);
+        layerBar.setLayer (5);
+    }
     if (v != 1) srcFocus = -1;
     layoutSourceScreen(); layoutDynMod(); applyPage();
 }
@@ -1993,6 +2050,12 @@ juce::String MainView::compareText (int slot)
             const int k1 = 4;
             out.add ("T30 1k  IR " + juce::String (I.t30[k1], 2) + ph.tr (" / いま ", " / now ") + juce::String (m.t30[k1], 2) + " s");
             if (n > 0) out.add (ph.tr ("帯域平均の差 ", "Mean diff ") + (sum >= 0 ? "+" : "") + juce::String ((int) std::lround (100.0 * sum / n)) + " %");
+            if (const auto td = rv::tailDist (I, tailMeasFor (slot)); td.valid)
+            {
+                juce::String t = ph.tr ("TAIL 一致度 ", "TAIL match ") + juce::String (td.score);
+                if (sc == 2 && prev.hasFeat) t << ph.tr ("   全体 ", "   ALL ") << juce::String (rv::combinedScore (prev.d.total, td.total));
+                out.add (t);
+            }
             if (sc == 2) out.add ("EDT " + juce::String (m.edtWide - I.edtWide, 2) + " s   C80 " + juce::String (m.c80 - I.c80, 1) + " dB");
         }
     }
@@ -2047,7 +2110,13 @@ void MainView::layoutSourceScreen()
         ld.setBounds (r);
         const int rx = x + w - 150;
         (i == 2 ? cmpBtn : cmpB).setBounds (rx, top + kGT + 28, 150, 20);
+        if (cardOn[i])
+        {   // (1.2) under the IR's envelope: VOICE / COLOR reset | RT flat | EQ flat
+            const int lw = w - 160 - 2, b1 = (lw - 8) * 44 / 100, b2 = (lw - 8 - b1) / 2, by = top + kGT + 79;      // (the reset's label is the longest)
+            srcVcBtn.setBounds (x, by, b1, 20); srcRtFlatBtn.setBounds (x + b1 + 4, by, b2, 20); srcEqFlatBtn.setBounds (x + b1 + 4 + b2 + 4, by, lw - b1 - b2 - 8, 20);
+        }
     }
+    srcVcBtn.setButtonText (ph.tr ("VOICE・COLOR 初期化", "Reset VOICE / COLOR")); srcRtFlatBtn.setButtonText (ph.tr ("RT フラット", "RT flat")); srcEqFlatBtn.setButtonText (ph.tr ("EQ フラット", "EQ flat"));
     cmpScope.setBounds (gCard[2].getX() + 8 + gCard[2].getWidth() - 16 - 150, top + kGT + 52, 150, 18);
     const bool on = deckView() == 1;
     for (auto* c : std::initializer_list<juce::Component*> { &irPrev, &irNext, &loadBtn, &cmpBtn }) c->setVisible (on);
@@ -2131,7 +2200,7 @@ void MainView::applyDetailVisibility()
     if (viewMode() != 0) return;
     const bool inOn = shows (3), outOn = shows (4);
     for (auto* c : std::initializer_list<juce::Component*> { vals["inW"].get(), vals["iTilt"].get(), vals["iLC"].get(), vals["iHC"].get(), &inModeBox, &iLCsBox, &iHCsBox, &iToSeg }) c->setVisible (inOn);
-    for (auto* c : std::initializer_list<juce::Component*> { vals["mix"].get(), vals["out"].get(), vals["outW"].get(), vals["erBal"].get(), &outModeSeg, &bypBtn, &wetBtn, &eqOnSeg, &eqFlatBtn }) c->setVisible (outOn);
+    for (auto* c : std::initializer_list<juce::Component*> { vals["mix"].get(), vals["out"].get(), vals["outW"].get(), vals["erBal"].get(), &outModeSeg, &bypBtn, &wetBtn, &eqOnSeg, &eqFlatBtn, &eqLCSBox, &eqHCSBox }) c->setVisible (outOn);
     erOnSeg.setVisible (false); tOnSeg.setVisible (false);
     for (auto* id : { "bw", "bits", "wander" }) vals[id]->setVisible (outOn);
     if (! shows (0)) for (auto* c : erComps) c->setVisible (false);
@@ -2177,7 +2246,7 @@ void MainView::layoutDynMod()
     at ("dkBands", gDuck, 0, 2); dkToSeg.setBounds (segAt (gDuck, 1, 2, 3));
     gtOnSeg.setBounds (segAt (gGate, 0, 0, 1)); gtKeySeg.setBounds (segAt (gGate, 1, 0, 2));
     at ("gtThr", gGate, 0, 1); at ("gtHold", gGate, 1, 1); at ("gtRel", gGate, 2, 1);
-    dynMeter.setBounds (gDynV);
+    // (the ducking meter lives in the six-panel monitor: layoutMonitors places and shows it)
     // MOD: LFO 1 | LFO 2 on row 0, ENV | CHORUS on row 1, the sources' scope on row 2
     at ("l1Rate", gLfo, 0, 0); mbox ("l1Shape").setBounds (segAt (gLfo, 1, 0, 1)); mbox ("l1Sync").setBounds (segAt (gLfo, 2, 0, 1));
     at ("l2Rate", gLfo, 3, 0); mbox ("l2Shape").setBounds (segAt (gLfo, 4, 0, 1)); mbox ("l2Sync").setBounds (segAt (gLfo, 5, 0, 1));
@@ -2329,6 +2398,50 @@ void MainView::syncViewButtons()
     remoteBtn.setToggleState (vm >= 1, juce::dontSendNotification);
     remoteBtn.setButtonText (ph.tr ("リモコン", "Remote")); remoteBtn.getProperties().set ("fontPx", ph.ja() ? 9.5 : 10.0);
 }
+void MainView::showUtilityMenu()
+{
+    juce::PopupMenu m;
+    m.setLookAndFeel (&lnf);
+    m.addItem (1, ph.tr ("IR を読み込む", "Load IR"));
+    m.addItem (2, ph.tr ("前の IR", "Previous IR"), irPrev.isEnabled());
+    m.addItem (3, ph.tr ("次の IR", "Next IR"), irNext.isEnabled());
+    m.addItem (4, ph.tr ("IR を書き出す", "Export IR"));
+    m.addSeparator();
+    m.addItem (5, ph.tr ("この IR と比較", "Compare with this IR"));
+    m.addItem (6, ph.tr ("ロックを管理", "Manage locks"));
+    m.addSeparator();
+    m.addItem (7, ph.tr ("表示を調整", "Adjust look"));
+    m.addItem (8, ph.tr ("言語を切り替える", "Switch language"));
+    m.addSeparator();
+    m.addItem (9, ph.tr ("元に戻す", "Undo"), proc.undo.canUndo());
+    m.addItem (10, ph.tr ("やり直す", "Redo"), proc.undo.canRedo());
+    m.addSeparator();
+    {   const float t = proc.wetTrimDb.load();
+        m.addItem (12, ph.tr ("出力リミッター（音割れ防止、-0.3 dBFS）", "Output limiter (no clipping, -0.3 dBFS)"), true, proc.limitOn.load());
+        m.addItem (11, ph.tr ("読み込み時に音量をそろえる", "Match the level on loads") + (proc.levelMatchOn() && std::abs (t) > 0.05f ? "  (" + juce::String (t, 1) + " dB)" : juce::String()), true, proc.levelMatchOn()); }
+
+    juce::Component::SafePointer<MainView> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&utilityBtn), [safe] (int r)
+    {
+        if (safe == nullptr) return;
+        switch (r)
+        {
+            case 1: safe->loadBtn.triggerClick(); break;
+            case 2: safe->irPrev.triggerClick(); break;
+            case 3: safe->irNext.triggerClick(); break;
+            case 4: safe->exportBtn.triggerClick(); break;
+            case 5: safe->cmpBtn.triggerClick(); break;
+            case 6: safe->lockBtn.triggerClick(); break;
+            case 7: safe->lookBtn.triggerClick(); break;
+            case 8: safe->langBtn.triggerClick(); break;
+            case 9: safe->proc.undo.undo(); break;
+            case 10: safe->proc.undo.redo(); break;
+            case 11: safe->proc.setLevelMatchOn (! safe->proc.levelMatchOn()); break;
+            case 12: { const bool on = ! safe->proc.limitOn.load(); safe->proc.limitOn = on; safe->proc.uiState.setProperty ("outLimit", on, nullptr); break; }
+        }
+    });
+}
+
 void MainView::showRemoteMenu()
 {
     juce::PopupMenu menu; menu.setLookAndFeel (&lnf); const int vm = viewMode();
@@ -2850,7 +2963,7 @@ void MainView::updateHelp()
             const char* ek[] = { "HALL", "PLATE", "SPRING", "AMBIENT" };
             (void) m; (void) e; (void) ek;
         }
-        if (shows (5)) { head (gDuck, "DUCKING"); head (gGate, "GATE"); head (gDynV, "METER"); }
+        if (shows (5)) { head (gDuck, "DUCKING"); head (gGate, "GATE"); }
         if (shows (6)) { head (gLfo, "LFO"); head (gMat, "MATRIX"); head (gScope, "SOURCES"); }
     }
     if (! gotTerm && viewMode() == 1 && deck.isShowing() && deck.getBounds().contains (pos)) { const auto gname = deck.groupAt (pos - deck.getPosition()); if (gname.isNotEmpty()) gotTerm = term (gname); }
@@ -3068,8 +3181,25 @@ void MainView::updateRings()
     for (auto& [k, v] : vals) { const auto want = ids.contains (k) ? c : juce::Colours::transparentBlack; if (want != v->ring) { v->ring = want; v->repaint(); } }
 }
 
+// (1.2) the reverb's measurement to compare with an IR: with the direct sound, unless the ER's IR is a wet-only return
+rv::Measure MainView::tailMeasFor (int slot) const
+{
+    const auto T = proc.target();
+    const bool wet = T && T->valid && proc.tgtSlot == slot && T->wetOnly;
+    return wet ? proc.measurement() : proc.measurementWithDirect();
+}
 void MainView::timerCallback()
 {
+    {   // (1.2) the echogram's TAIL / ALL scores (the ER's comes with the preview)
+        int ts = -1, as = -1;
+        if (cmpOn() && cardLoaded (2 + cmpSlot()))
+            if (const auto td = rv::tailDist (irMeasOf (cmpSlot()), tailMeasFor (cmpSlot())); td.valid)
+            {
+                ts = td.score;
+                if (prev.hasFeat && ph.value ("erOn") > 0.5f && ph.value ("tOn") > 0.5f) as = rv::combinedScore (prev.d.total, td.total);
+            }
+        if (ts != echo.tailScore || as != echo.allScore) { echo.tailScore = ts; echo.allScore = as; echo.repaint(); }
+    }
     repaint (646, 8, 62, 32);                     // (0.10.5) the IN / OUT meter follows the audio, not just parameter changes
     if (++saveTick >= 30) { saveTick = 0; saveLastView(); }
     // (the tabs' chips: see the block below)
@@ -3109,6 +3239,7 @@ void MainView::timerCallback()
         for (auto* c : std::initializer_list<juce::Component*> { &srcSeg, &irMode, &irAuto, &irWet, &tailSeg, &roomView, &lesson, &panel,
                                                                  &rtGraph, &inGraph, &eqGraph, &erfGraph, &tfGraph, &combo, &measure, &irtView, &tSrcSeg, &irtRevSeg, &irtAutoSeg, &tEngSeg, &rtModeSeg, &freezeSeg, &erOnSeg, &tOnSeg, &outModeSeg, &iToSeg, &eqOnSeg }) c->repaint();
         inModeBox.sync(); iLCsBox.sync(); iHCsBox.sync();
+        eqLCSBox.sync(); eqHCSBox.sync();
         updatePopup();
         wallBox.sync(); floorBox.sync(); slopeBox.sync(); lcSlopeBox.sync();
         if (deckView() == 1) { wallA2.sync(); floorA2.sync(); wallB2.sync(); floorB2.sync(); shapeA2.sync(); shapeB2.sync(); srcVals["aS"]->setEnabled ((int) ph.value ("shape") != 0); srcVals["bS"]->setEnabled ((int) ph.value ("rbShape") != 0); srcVals["aB"]->setEnabled ((int) ph.value ("shape") == 4); srcVals["bB"]->setEnabled ((int) ph.value ("rbShape") == 4); for (auto* c : srcComps) c->repaint(); repaint (gCard[0].getUnion (gCard[3])); syncSourceButtons(); }
@@ -3169,7 +3300,7 @@ void MainView::timerCallback()
             double tEnd = 0; for (int i = 0; i < prev.taps.n; ++i) tEnd = std::max (tEnd, (double) std::max (prev.taps.t[(size_t) i].tL, prev.taps.t[(size_t) i].tR));
             echo.erEndMs = ph.value ("erOn") > 0.5f ? tEnd : 0.0;
             const int ts = (int) ph.value ("tSrc");
-            echo.tailStartMs = ph.value ("tOn") > 0.5f ? ph.value ("predelay") + (ts == 0 ? ph.value ("tPre") : ph.value ("irtX")) : -1.0;
+            echo.tailStartMs = ph.value ("tOn") > 0.5f ? ph.value ("predelay") + (ts == 0 ? ph.value ("tPre") : (float) proc.irTailStartMs()) : -1.0;
         }
         if (! erCmp) prev.hasFeat = false;
         describeNow();
@@ -3205,6 +3336,7 @@ void MainView::timerCallback()
     if (viewMode() == 0 && ! proc.earActive())
     {   // DYN / MOD: the live meter and scope
         if (shows (5)) dynMeter.repaint();
+        else if (dynMeter.isShowing()) dynMeter.repaint();
         if (shows (6)) { modScope.push(); repaint (gMat); }
     }
     if (batchWatch)

@@ -41,9 +41,10 @@ private:
     void showLoadMenu (int slot = 0);
     // (0.10.10) IR A and IR B: the same row (arrows, load, clear), compare per card: which IR, and ER / TAIL / whole
     TriButton irBPrev, irBNext; juce::TextButton irAClear, cmpB; UiSeg cmpScope;
+    juce::TextButton srcVcBtn, srcRtFlatBtn, srcEqFlatBtn;          // (1.2) on the IR card: VOICE / COLOR reset, RT flat, EQ flat
     int cmpSlot() const { return (int) proc.uiState.getProperty ("cmpSlot", 0) > 0 ? 1 : 0; }
     int cmpScopeV() const { return juce::jlimit (0, 2, (int) proc.uiState.getProperty ("cmpScope", 0)); }
-    void toggleCompare (int slot); rv::Measure irM[2]; juce::String irMKey[2]; const rv::Measure& irMeasOf (int slot);
+    void toggleCompare (int slot); rv::Measure tailMeasFor (int slot) const; rv::Measure irM[2]; juce::String irMKey[2]; const rv::Measure& irMeasOf (int slot);
     juce::String compareText (int slot); void nowInfo (int part, juce::String& what, juce::String& how) const;
     void fillSourcePresets();
     bool keyPressed (const juce::KeyPress&) override;
@@ -77,7 +78,7 @@ private:
     TailSourceSeg tSrcSeg; Seg irtRevSeg, irtAutoSeg; juce::TextButton fdnBtn, hybBtn, roomAlgoBtn; juce::Rectangle<int> gTView; void layoutTail(); int lastTailMode = -1; juce::String lastStatus; int lastIrtV = -1, popTick = 0;
     std::vector<juce::String> popIds; void updatePopup(); std::vector<float> fI, fR, specI, specR;
     Seg tEngSeg, rtModeSeg, freezeSeg, erOnSeg, tOnSeg, outModeSeg, iToSeg, eqOnSeg;
-    ParamCombo inModeBox, iLCsBox, iHCsBox, tLCsBox, tHCsBox;
+    ParamCombo inModeBox, iLCsBox, iHCsBox, tLCsBox, tHCsBox, eqLCSBox, eqHCSBox;
     // 0.6.0: DYN (ducking, gate) and MOD (LFOs, envelope, chorus, matrix)
     Seg dkModeSeg, dkToSeg, gtOnSeg, gtKeySeg; std::vector<std::unique_ptr<ParamCombo>> modBoxes; DynMeter dynMeter; ModScope modScope;
     juce::Rectangle<int> gDuck, gGate, gDynV, gLfo, gMat, gScope; void layoutDynMod(); ParamCombo& mbox (const char* id);
@@ -97,6 +98,7 @@ private:
     juce::String lastLang;
     juce::TextButton secBtn, tIrBtn, tIrClearBtn; void showSectionMenu (int forPage = -1, juce::Rectangle<int> at = {}); juce::String pageSection() const; void loadTailIrFile();
     juce::TextButton viewBtn, helpBtn, editBtn, basicBtn, remoteBtn; void showRemoteMenu(); void chooseBatch (bool folder); void startBatchFor (const juce::Array<juce::File>& files); bool batchWatch = false, batchApply = false; juce::String lastTabStatus; void syncViewButtons(); void placeViewButtons (int x, int y, int h); SimpleDeck deck, colorDeck; FaderRemote fader; ModernRemote modern;
+    juce::TextButton utilityBtn; void showUtilityMenu();
     // monitors: 1-4 panes, each showing one view (0 spectrum + edit, 1 echogram, 2 measurement, 3 room / info); uiState monLay, monV0..3 (-1 auto)
     juce::TextButton infoBtn, paneBtn[4], deckSel[4]; HoldButton infoTab[3];
     juce::TextButton detEditBtn, detDynBtn, detModBtn, lockBtn;

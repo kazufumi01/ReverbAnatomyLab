@@ -18,7 +18,7 @@ ERProcessor::ERProcessor()
     startTimerHz (10);
 }
 
-ERProcessor::~ERProcessor() { stopTimer(); stopFitJob(); joinWorker(); if (r2pWorker.joinable()) r2pWorker.join(); if (measWorker.joinable()) measWorker.join(); if (irtWorker.joinable()) irtWorker.join(); }
+ERProcessor::~ERProcessor() { stopTimer(); if (lvlWorker.joinable()) lvlWorker.join(); stopFitJob(); joinWorker(); if (r2pWorker.joinable()) r2pWorker.join(); if (measWorker.joinable()) measWorker.join(); if (irtWorker.joinable()) irtWorker.join(); }
 
 bool ERProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
@@ -30,11 +30,12 @@ bool ERProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 void ERProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate; maxBlock = std::max (1, samplesPerBlock);
+    irPost.prepare (sr); { juce::SpinLock::ScopedLockType l (irLock); irCur = irPend; irSeen = irVer.load(); } irPost.setTarget (irCur.s, true);
     engine.prepare (sr); post.prepare (sr); tail.prepare (sr); tailCol.prepare (sr); tailFlt.prepare (sr); tailFlt.set (tailFilterSettings()); tailFlt.reset();
     conv.prepare ({ sr, (juce::uint32) maxBlock, 2 });
     wet.setSize (2, maxBlock); gPre.assign ((size_t) maxBlock, 1.0f); gPost.assign ((size_t) maxBlock, 1.0f); monoBuf.setSize (1, maxBlock); pdBuf.setSize (2, maxBlock); tailBuf.setSize (2, maxBlock);
     inBuf.setSize (2, maxBlock); fBuf.setSize (2, maxBlock); tIn.setSize (2, maxBlock); tOut.setSize (2, maxBlock); snapBuf.assign ((size_t) maxBlock + 16, 1.0f);
-    fdn.prepare (sr); inF.reset(); meq.reset();
+    fdn.prepare (sr); fdn.setRealtime (true); inF.reset(); meq.reset();      // (the flat build-up designs off the audio thread)
     for (auto& b : tdBuf) b.assign ((size_t) (2.6 * sr) + 8, 0.0f);
     tdW = 0; tdCur = -1; tdCur2 = -1; filtInit = false;
     cIn.setSize (2, maxBlock);
@@ -271,7 +272,15 @@ rv::TailSettings ERProcessor::tailSettings (double) const
             t.rt.rt[(size_t) k] = juce::jlimit (0.05, 60.0, o.Ta); t.rt2.rt[(size_t) k] = juce::jlimit (0.05, 60.0, o.Tb);
         }
         t.dual = true; t.sizeMs2 = t.sizeMs * 1.37; t.gain1 = std::sqrt (0.8); t.gain2 = std::sqrt (0.2); t.delay2Ms = 0;
+        if (value ("tEdW") > 0.5f)
+        {   // (from IR Fit Reverb 0.2.2) energy-correct split at 1 kHz: an FDN's output energy grows with its reverb time, so equal
+            // amplitude weights let the slow slope win; scale each by its RT so the 80/20 split holds in energy
+            int k1 = 0; for (int k = 0; k < rv::kBands; ++k) if (std::abs (std::log (rv::bandFc (k) / 1000.0)) < std::abs (std::log (rv::bandFc (k1) / 1000.0))) k1 = k;
+            const double Ta = t.rt.rt[(size_t) k1], Tb = t.rt2.rt[(size_t) k1], tot = 0.8 * Ta + 0.2 * Tb;
+            t.gain1 = std::sqrt (0.8 * tot / std::max (1e-3, Ta)); t.gain2 = std::sqrt (0.2 * tot / std::max (1e-3, Tb));
+        }
     }
+    t.flatSpread = value ("tFlatBu") > 0.5f;          // (1.2) IR Fit Reverb 0.3.2's flat build-up, for its presets
     return t;
 }
 void ERProcessor::setInputFilter (rv::InputFilter& f, double fs) const
@@ -286,16 +295,18 @@ void ERProcessor::setMasterEQ (rv::MasterEQ& e, double fs) const
         const juce::String n (i + 1);
         b[i].f = value (("eqF" + n).toRawUTF8()); b[i].g = value (("eqB" + n).toRawUTF8()) > 0.5f ? value (("eqG" + n).toRawUTF8()) : 0.0; b[i].q = value (("eqQ" + n).toRawUTF8());
     }
-    e.set (b, value ("eqHP"), value ("eqLP"), fs, value ("eqOn") > 0.5f);
+    e.set (b, value ("eqHP"), value ("eqLP"), fs, value ("eqOn") > 0.5f, (int) value ("eqLCS"), (int) value ("eqHCS"));
 }
 // the reverb's own parameters changed? (compared once per block; the FDN takes them at control rate)
 void ERProcessor::updateReverb (bool force)
 {
-    static const char* const ids[] = { "tDecay", "tSize", "tDiff", "tModD", "tModR", "tFreeze", "rtMode", "tEng", "tRoom", "tSrc", "roomW", "roomD", "roomH", "wall", "floor", "shape", "splay", "backAbs", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "rbBackAbs", "clutter", "rbClutter", "tRoomSel", "tBody", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
+    if (! force && snapState == 1) return;      // (1.2) a jump is coming: nothing glides towards it meanwhile (it is applied at once, silent)
+    static const char* const ids[] = { "tFlatBu", "tEdW", "tDecay", "tSize", "tDiff", "tModD", "tModR", "tFreeze", "rtMode", "tEng", "tRoom", "tSrc", "roomW", "roomD", "roomH", "wall", "floor", "shape", "splay", "backAbs", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "rbBackAbs", "clutter", "rbClutter", "tRoomSel", "tBody", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
         "rtF1", "rtF2", "rtF3", "rtF4", "rtF5", "rtM1", "rtM2", "rtM3", "rtM4", "rtM5", "rtQ1", "rtQ2", "rtQ3", "rtQ4", "rtQ5", "mbN", "mbX1", "mbX2", "mbX3", "mbX4", "mbM1", "mbM2", "mbM3", "mbM4", "mbM5",
         "iLC", "iHC", "iLCs", "iHCs", "iTilt", "eqOn", "eqHP", "eqLP",
-        "eqF1", "eqG1", "eqQ1", "eqF2", "eqG2", "eqQ2", "eqF3", "eqG3", "eqQ3", "eqF4", "eqG4", "eqQ4", "eqF5", "eqG5", "eqQ5", "eqF6", "eqG6", "eqQ6", "eqB1", "eqB2", "eqB3", "eqB4", "eqB5", "eqB6" };
-    constexpr int nT = 68, nF = 5, nAll = (int) (sizeof (ids) / sizeof (ids[0])); static_assert (nAll <= 128, "revSnap");
+        "eqF1", "eqG1", "eqQ1", "eqF2", "eqG2", "eqQ2", "eqF3", "eqG3", "eqQ3", "eqF4", "eqG4", "eqQ4", "eqF5", "eqG5", "eqQ5", "eqF6", "eqG6", "eqQ6", "eqB1", "eqB2", "eqB3", "eqB4", "eqB5", "eqB6", "eqLCS", "eqHCS" };
+    constexpr int nT = 76, nF = 5,      // nT: up to "iLC" (it was 68, which left the last multiband ids in the filter group)
+    nAll = (int) (sizeof (ids) / sizeof (ids[0])); static_assert (nAll <= 128, "revSnap");
     bool chT = force, chF = force, chE = force;
     for (int i = 0; i < nAll; ++i)
     {
@@ -321,9 +332,9 @@ void ERProcessor::updateReverb (bool force)
         const bool eqOn = value ("eqOn") > 0.5f;
         filtTgt[(size_t) n++] = eqOn ? value ("eqHP") : 20.0f; filtTgt[(size_t) n++] = eqOn ? value ("eqLP") : 20000.0f;
         for (int i = 1; i <= 6; ++i) { const juce::String k (i); filtTgt[(size_t) n++] = value (("eqF" + k).toRawUTF8()); filtTgt[(size_t) n++] = value (("eqB" + k).toRawUTF8()) > 0.5f && eqOn ? value (("eqG" + k).toRawUTF8()) : 0.0f; filtTgt[(size_t) n++] = value (("eqQ" + k).toRawUTF8()); }
-        filtSlopes[0] = (int) value ("iLCs"); filtSlopes[1] = (int) value ("iHCs");
+        filtSlopes[0] = (int) value ("iLCs"); filtSlopes[1] = (int) value ("iHCs"); filtSlopes[2] = (int) value ("eqLCS"); filtSlopes[3] = (int) value ("eqHCS");
         if (force || ! filtInit) { filtCur = filtTgt; filtInit = true; glideFilters (0, true, true); glideFilters (0, false, true); }
-        else if (chF) glideFilters (0, true, true);         // a slope change applies at once
+        else { if (chF) glideFilters (0, true, true); if (chE) glideFilters (0, false, true); }      // a slope change applies at once
     }
 }
 
@@ -351,7 +362,7 @@ void ERProcessor::glideFilters (int n, bool inFilter, bool force)
     {
         rv::EqBand b[6];
         for (int i = 0; i < 6; ++i) { b[i].f = filtCur[(size_t) (5 + 3 * i)]; b[i].g = filtCur[(size_t) (6 + 3 * i)]; b[i].q = filtCur[(size_t) (7 + 3 * i)]; }
-        meq.set (b, filtCur[3], filtCur[4], sr, true);
+        meq.set (b, filtCur[3], filtCur[4], sr, true, filtSlopes[2], filtSlopes[3]);      // (1.2: the cut slopes reach the audio too)
     }
 }
 
@@ -368,7 +379,7 @@ void ERProcessor::renderTail (double fs, int N, std::vector<float>& L, std::vect
     const bool filt = (int) value ("iTo") != 2;
     if (irOk && tsrc != 0)
     {   // the IR tail at Predelay + IR Tail Start (resampled to fs), through the input filter
-        const double off = (value ("predelay") + value ("irtX")) * fs / 1000.0, ratio = er::kSR / fs;
+        const double off = (value ("predelay") + irTailStartMs()) * fs / 1000.0, ratio = er::kSR / fs;
         rv::InputFilter f2; setInputFilter (f2, fs);
         for (int i = (int) off; i < N; ++i)
         {
@@ -389,7 +400,7 @@ void ERProcessor::renderTail (double fs, int N, std::vector<float>& L, std::vect
     std::fill (L.begin(), L.end(), 0.0f); std::fill (R.begin(), R.end(), 0.0f);
     if (f.sampleRate() != fs) f.prepare (fs); else f.reset();
     f.setup (tailSettings (fs), true);
-    const double fdnMs = tsrc == 2 && irOk ? value ("irtX") + value ("irtB") : value ("tPre");
+    const double fdnMs = tsrc == 2 && irOk ? irTailStartMs() + value ("irtB") : value ("tPre");
     const int D = (int) std::lround ((value ("predelay") + fdnMs) * fs / 1000.0);
     std::vector<float> inL ((size_t) N, 0.0f), inR ((size_t) N, 0.0f);
     if (D < N)
@@ -466,10 +477,10 @@ void ERProcessor::buildTailIR()
     Src S = sourceOf (hs);
     if (! S.ok) { clearIt(); return; }
     std::vector<float> SL = std::move (S.L), SR = std::move (S.R); long t0 = S.t0; bool wetOnly = S.wetOnly;
-    const double X = value ("irtX"), len = value ("irtLen"), st = value ("irtSt") / 100.0, lvl = value ("irtLvl");
+    const double X = irTailStartMs(), len = value ("irtLen"), st = value ("irtSt") / 100.0, lvl = value ("irtLvl");
     const double dS[3] = { value ("irtDL"), value ("irtDM"), value ("irtDH") };
     const bool rev = value ("irtRev") > 0.5f; const int src = tailSrcEff(); const double B = value ("irtB");
-    const bool autoM = value ("irtAuto") > 0.5f;
+    const bool autoM = value ("irtAuto") > 0.5f && ! irTailFollowsEr();     // (1.2) the same IR as the ER: its own level (both are scaled to its direct sound)
     float presetNrm = 0.0f;
     if ((int) value ("tSrc") == 2 && src == 1)
     {   // T-HEAD with an IR body: this IR's first X + B ms, then (60 ms cross-fade) the other IR on the same time axis, each scaled to its direct sound = 1
@@ -597,6 +608,20 @@ void ERProcessor::loadTailConv()
     tailConv.loadImpulseResponse (std::move (b), er::kSR, juce::dsp::Convolution::Stereo::yes, juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::no);
 }
 
+// (1.2) where the IR tail starts (ms after the direct sound). The ER playing the same IR as itself (Convolution) ends at its
+// window (Wc, a 3 ms linear fade out): the tail then starts 3 ms before, its own 3 ms linear fade in summing with it to 1,
+// so ER + tail = the IR without a gap or a double. Otherwise IR Tail Start as set.
+bool ERProcessor::irTailFollowsEr() const
+{
+    if ((int) value ("src") == 2 && (int) value ("irMode") == 1 && (int) value ("tSrc") != 0 && tailIrSlot() == erIrSlot())
+        if (const auto T = target(); T && T->valid && tgtSlot == erIrSlot()) return true;
+    return false;
+}
+double ERProcessor::irTailStartMs() const
+{
+    if (irTailFollowsEr()) if (const auto T = target()) return std::max (1.0, T->Wc - 3.0);
+    return value ("irtX");
+}
 // IR -> FDN: the ALGO tail takes the IR's decay per band (EQ mode, 5 points fitted to the octave T30s), its size from the
 // mixing time and its level from the energy of the IR tail
 juce::String ERProcessor::irToFdn()
@@ -626,7 +651,7 @@ juce::String ERProcessor::irToFdn()
     {
         const double fs = er::kSR; const int N = (int) (fs * std::min (8.0, decay * 1.5 + 0.5));
         rv::Fdn f; std::vector<float> fL, fR; renderTail (fs, N, fL, fR, f);
-        const size_t a = (size_t) ((value ("predelay") + value ("irtX")) * er::kK);
+        const size_t a = (size_t) ((value ("predelay") + irTailStartMs()) * er::kK);
         double eF = 0, eI = 0; for (size_t i = a; i < fL.size(); ++i) eF += (double) fL[i] * fL[i] + (double) fR[i] * fR[i];
         for (size_t i = 0; i < L.size(); ++i) eI += (double) L[i] * L[i] + (double) R[i] * R[i];
         if (eF > 1e-12 && eI > 1e-12) setParam ("tLvl", (float) juce::jlimit (-36.0, 12.0, 10 * std::log10 (eI / eF)));
@@ -712,7 +737,12 @@ void ERProcessor::startMeasure()
         finishWet (fs, L, R);
         // the measurement starts at the direct sound (time 0)
         auto m = rv::measureIR (L, R, fs);
-        { std::lock_guard<std::mutex> l (measMutex); meas = m; measL = std::move (L); measR = std::move (R); }
+        rv::Measure md;
+        {   // (1.2) with the direct sound at 1 (the ER is normalised to it), as an IR is measured: for the tail's match
+            std::vector<float> dL = L, dR = R; if (! dL.empty()) { dL[0] += 1.0f; dR[0] += 1.0f; }
+            md = rv::measureIR (dL, dR, fs);
+        }
+        { std::lock_guard<std::mutex> l (measMutex); meas = m; measD = md; measL = std::move (L); measR = std::move (R); }
         ++measVersion;
         measuring = false;
     });
@@ -785,7 +815,7 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         const float* sL = iTo != 2 ? fL : iL; const float* sR = iTo != 2 ? fR : iR;
         const int len = (int) tdBuf[0].size();
         const int tsrc = tailSrcEff(); const bool irOk = tailIrReady.load();
-        const double pre = value ("predelay"), X = value ("irtX");
+        const double pre = value ("predelay"), X = irTailStartMs();
         const double fdnMs = tsrc == 2 && irOk ? X + value ("irtB") : value ("tPre");
         const double want = juce::jlimit (0.0, (double) len - 4, (pre + fdnMs) * sr / 1000.0);
         const double want2 = juce::jlimit (0.0, (double) len - 4, (pre + X) * sr / 1000.0);
@@ -793,10 +823,13 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         {
             const int key = (int) value ("tEng") + 8 * tsrc + 64 * (value ("tRoom") > 0.5f ? 1 : 0) + 128 * (int) value ("tBody") + 512 * (int) value ("tIrSel") + 1024 * (tailDual() ? 1 : 0) + 2048 * (tailEdt() ? 1 : 0);
             if (key != lastTailKey) { if (lastTailKey >= 0) snapReq = true; lastTailKey = key; }
-            if (snapReq.exchange (false) && snapState == 0 && snapEnabled) snapState = 1;
-            if (snapState == 1 && snapG <= 0.0f)
-            {
-                fdn.reset(); fdn.setup (tailSettings (sr), true); tdCur = want; tdCur2 = want2; snapState = 2;      // (a jump inside the loop would ring on: start it clean)
+            if (snapReq.exchange (false) && snapEnabled) snapState = 1;          // (1.2: also while fading back in from the last one, so no load is missed)
+            if (snapState == 1 && snapG <= 0.0f && (! loadBusy.load() || (snapHold += n) > (int) (0.5 * sr)))
+            {   // (1.2) silent, and the load has finished: every setting at once (the FDN's lines, the tail delay, the filters, IR Fit's stage)
+                snapHold = 0;
+                fdn.reset(); updateReverb (true); tdCur = want; tdCur2 = want2; snapState = 2;      // (a jump inside the loop would ring on: start it clean; updateReverb (true) = every setting at once, with the matrix's decay)
+                if (irVer.load() != irSeen) { juce::SpinLock::ScopedTryLockType tl (irLock); if (tl.isLocked()) { irCur = irPend; irSeen = irVer.load(); } }
+                irPost.setTarget (irCur.s, true);
             }
             // this block's dip (applied to the tail's input and its output: the input's read position jumps while both are silent)
             snapOn = snapState != 0;
@@ -808,7 +841,7 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
                 {
                     if (snapState == 1) snapG = std::max (0.0f, snapG - st);
                     else if (snapState == 2) { snapG = std::min (1.0f, snapG + st2); if (snapG >= 1.0f) snapState = 0; }
-                    snapBuf[(size_t) i] = snapG;
+                    snapBuf[(size_t) i] = snapG * snapG * (3.0f - 2.0f * snapG);      // (as IR Fit Reverb 0.2.1: an S-curve, no corners to click)
                 }
             }
         }
@@ -915,6 +948,11 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     dm::DuckSettings ds; ds.mode = dkMode; ds.depth = juce::jlimit (0.0f, 24.0f, value ("dkDepth") + 12.0f * modV[dm::dDuck]); ds.thr = value ("dkThr");
     ds.atkMs = value ("dkAtk"); ds.relMs = value ("dkRel"); ds.bands = (int) value ("dkBands");
     const auto* key = keyBuf.getReadPointer (0);
+    {   // the key level for the ducking meter (peak of this block, dB)
+        float keyPeak = 0.0f;
+        for (int i = 0; i < n; ++i) keyPeak = std::max (keyPeak, std::abs (key[i]));
+        mDuckKey = keyPeak > 1e-9f ? juce::jlimit (-60.0f, 0.0f, dm::g2db (keyPeak)) : -60.0f;
+    }
     if (dkMode > 0 && dkTo == 1) ducker.process (key, tOut.getWritePointer (0), tOut.getWritePointer (1), n, ds);     // the tail only
     const auto* toL = tOut.getReadPointer (0); const auto* toR = tOut.getReadPointer (1);
     auto* dL = dynBuf.getWritePointer (0); auto* dR = dynBuf.getWritePointer (1);
@@ -938,13 +976,29 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
     }
     else { gate.reset(); mGate = 1.0f; }
     chorus.process (dL, dR, n, value ("chMix") / 100.0f, value ("chRate"), juce::jlimit (0.0f, 10.0f, value ("chDepth") + 5.0f * modV[dm::dChorus]));
-    // ---- output: width, level, dry / wet ----
+    // ---- output: width, (1.2) IR Fit's post stage, level, dry / wet ----
+    const float trimT = (float) er::db2g (wetTrimDb.load()), trimK = (float) (1.0 - std::exp (-1.0 / (0.08 * sr)));      // (1.2) level match: ~80 ms
+    for (int i = 0; i < n; ++i)
+    {
+        outW += 0.002f * (wT2 - outW); wetTrimG += trimK * (trimT - wetTrimG);
+        float l = dL[i] * kWetCal * wetTrimG, r = dR[i] * kWetCal * wetTrimG;           // (0.7.1) the wet bus at the level of common reverb plug-ins
+        { const float mm = 0.5f * (l + r), sd = 0.5f * (l - r) * outW; l = mm + sd; r = mm - sd; }
+        dL[i] = l; dR[i] = r;
+    }
+    if (const int v = irVer.load(); v != irSeen)
+    {   // a new post stage from the message thread (a try-lock: the audio thread never waits)
+        juce::SpinLock::ScopedTryLockType tl (irLock);
+        if (tl.isLocked()) { irCur = irPend; irSeen = v; irPost.setTarget (irCur.s, false); }
+    }
+    if (irCur.on && irCur.s.nTaps > 0)
+        irPost.setTapTracking (value ("predelay") - irCur.pre, value ("size") / std::max (1.0f, irCur.size),
+                               value ("level") - irCur.level + 20.0f * std::log10 (kWetCal) + wetTrimDb.load());      // (as IR Fit 0.3.0: the taps are in the engine's units, before the wet bus calibration; + the level match)
+    irPost.process (dL, dR, n, L, R);                             // (the taps read the dry input, as in IR Fit Reverb)
     float ep = 0, op = 0;
     for (int i = 0; i < n; ++i)
     {
-        dryG += 0.003f * (dT - dryG); wetG += 0.003f * (wT - wetG); outW += 0.002f * (wT2 - outW); bypG += 0.003f * (bT - bypG);
-        float l = dL[i] * kWetCal, r = dR[i] * kWetCal;           // (0.7.1) the wet bus at the level of common reverb plug-ins
-        { const float mm = 0.5f * (l + r), sd = 0.5f * (l - r) * outW; l = mm + sd; r = mm - sd; }
+        dryG += 0.003f * (dT - dryG); wetG += 0.003f * (wT - wetG); bypG += 0.003f * (bT - bypG);
+        const float l = dL[i], r = dR[i];
         const float g = outGain.getNextValue();
         ep = std::max (ep, std::max (std::abs (l), std::abs (r)));
         fifoR[(size_t) ((fifoW0 + i) & (fifoSize - 1))] = 0.5f * (l + r);
@@ -953,6 +1007,20 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         if (monoOut && bypG < 0.5f) oL = oR = 0.5f * (oL + oR);
         L[i] = oL; R[i] = oR; op = std::max (op, std::max (std::abs (oL), std::abs (oR)));
     }
+    if (limitOn.load() && bypG < 0.5f)
+    {   // (1.2) the output safety limiter: -0.3 dBFS ceiling, instant attack, 150 ms release (a loud IR / preset does not clip the bus)
+        const float ceil = 0.966f, rel = (float) (1.0 - std::exp (-1.0 / (0.15 * sr)));
+        float grMin = 1.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float p = std::max (std::abs (L[i]), std::abs (R[i])), t = p > ceil ? ceil / p : 1.0f;
+            limG = t < limG ? t : limG + rel * (t - limG);
+            L[i] = juce::jlimit (-ceil, ceil, L[i] * limG); R[i] = juce::jlimit (-ceil, ceil, R[i] * limG); grMin = std::min (grMin, limG);
+        }
+        limGR = std::max (limGR.load() * 0.9f, -20.0f * std::log10 (std::max (1e-6f, grMin)));
+        op = std::min (op, ceil);
+    }
+    else limG = 1.0f;
     fifoW.store ((fifoW0 + n) & (fifoSize - 1));
     inPeak = std::max (inPeak.load() * 0.9f, ip); erPeak = std::max (erPeak.load() * 0.9f, ep); outPeak = std::max (outPeak.load() * 0.9f, op);
 }
@@ -1003,8 +1071,8 @@ void ERProcessor::setLocked (const juce::String& id, bool on)
     auto a = lockedIds(); if (on) a.addIfNotAlreadyThere (id); else a.removeString (id);
     uiState.setProperty ("locks", a.joinIntoString (","), nullptr);
 }
-ERProcessor::KeepLocked::KeepLocked (ERProcessor& pp) : p (pp) { p.snapReq = true;        /* (0.8.1) a load jumps the tail to the new settings (no morph) */ for (auto& id : p.lockedIds()) if (p.apvts.getParameter (id) != nullptr) v.push_back ({ id, p.value (id.toRawUTF8()) }); }
-ERProcessor::KeepLocked::~KeepLocked() { for (auto& [id, x] : v) p.setParam (id.toRawUTF8(), x); }
+ERProcessor::KeepLocked::KeepLocked (ERProcessor& pp) : p (pp) { p.loadBusy = true; p.snapReq = true; p.setIrFitPost ({});      /* (1.2) a new sound: no IR Fit post stage unless it brings one */        /* (0.8.1) a load jumps the tail to the new settings (no morph) */ for (auto& id : p.lockedIds()) if (p.apvts.getParameter (id) != nullptr) v.push_back ({ id, p.value (id.toRawUTF8()) }); }
+ERProcessor::KeepLocked::~KeepLocked() { for (auto& [id, x] : v) p.setParam (id.toRawUTF8(), x); p.loadBusy = false; p.requestLevelMatch(); }      // (1.2: every full load is level-matched)
 
 void ERProcessor::applyPreset (int index)
 {
@@ -1321,6 +1389,21 @@ std::vector<ERProcessor::LibItem> ERProcessor::libraryPresets() const
         std::sort (one.begin(), one.end(), [] (const LibItem& a, const LibItem& b) { return a.sub != b.sub ? a.sub.compareNatural (b.sub) < 0 : a.name.compareNatural (b.name) < 0; });
         out.insert (out.end(), one.begin(), one.end());
     }
+    {   // (1.2) IR Fit Reverb's user presets (same engine), as one more library
+       #if JUCE_MAC
+        const auto ir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support/JPK/IR Fit Reverb/Presets");
+       #else
+        const auto ir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("JPK").getChildFile ("IR Fit Reverb").getChildFile ("Presets");
+       #endif
+        std::vector<LibItem> one;
+        for (const auto& f : ir.findChildFiles (juce::File::findFiles, true, "*.xml"))
+        {
+            auto rel = f.getParentDirectory().getRelativePathFrom (ir).replaceCharacter ('\\', '/'); if (rel == ".") rel = "User";
+            one.push_back ({ "IR Fit Reverb", rel, f.getFileNameWithoutExtension(), f });
+        }
+        std::sort (one.begin(), one.end(), [] (const LibItem& a, const LibItem& b) { return a.sub != b.sub ? a.sub.compareNatural (b.sub) < 0 : a.name.compareNatural (b.name) < 0; });
+        out.insert (out.end(), one.begin(), one.end());
+    }
     return out;
 }
 // a .rvlib (a zip) or a folder -> Libraries/<name>/ ; only .rvpreset files and library.txt are taken, and only from inside the library (no ".." / absolute paths)
@@ -1384,6 +1467,7 @@ juce::File ERProcessor::saveUserPreset (const juce::String& nameIn)
         }
     if ((int) value ("src") == 2 && lastIRFile.existsAsFile()) x.setAttribute ("ir", lastIRFile.getFullPathName());
     if (tailIrOwn() && lastTailIRFile.existsAsFile()) x.setAttribute ("tir", lastTailIRFile.getFullPathName());
+    if (const auto ip = irFitPost(); ip.on) x.addChildElement (irFitPostToXml (ip).release());          // (1.2)
     const auto f = dir.getChildFile (name + ".rvpreset");
     x.writeTo (f);
     currentUserPreset = nameIn.trim(); currentPresetFile = f;
@@ -1407,7 +1491,7 @@ void ERProcessor::applyPresetPart (int index, const juce::String& section)
 juce::String ERProcessor::sectionOf (const juce::String& id)
 {
     static const juce::StringArray io { "inMode", "inW", "outMode", "outW", "iLC", "iHC", "iLCs", "iHCs", "iTilt", "iTo" };
-    static const juce::StringArray tail { "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "tRoomSel", "tIrSel", "tBody", "tLC", "tHC", "tLCs", "tHCs", "tDecay", "tSize", "tPre", "tDiff", "tModD", "tModR", "tLvl", "tFreeze", "rtMode", "mbN", "tSrc", "tEng", "tRoom", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5" };
+    static const juce::StringArray tail { "tFlatBu", "tEdW", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "tRoomSel", "tIrSel", "tBody", "tLC", "tHC", "tLCs", "tHCs", "tDecay", "tSize", "tPre", "tDiff", "tModD", "tModR", "tLvl", "tFreeze", "rtMode", "mbN", "tSrc", "tEng", "tRoom", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5" };
     static const juce::StringArray global { "outByp", "outWet", "mix", "out", "erOn", "tOn", "erBal", "autoLvl", "colEr", "colTail" };
     if (id.startsWith ("dk") || id.startsWith ("gt")) return "DYN";
     if (id.startsWith ("ch") || id.startsWith ("l1") || id.startsWith ("l2") || id == "enAtk" || id == "enRel" || id == "enSens" || (id.length() == 5 && id[0] == 'm' && juce::CharacterFunctions::isDigit (id[1]))) return "MOD";
@@ -1457,10 +1541,93 @@ bool ERProcessor::loadSectionPreset (const juce::File& f)
     if (sec == "ER") { uiState.setProperty ("unit", -1, nullptr); }
     return true;
 }
+// (1.2) IR Fit Reverb's post stage
+void ERProcessor::setIrFitPost (const IrFitPost& p)
+{
+    { juce::SpinLock::ScopedLockType l (irLock); irPend = p; if (! p.on) irPend.s = irfit::PostSettings(); }
+    ++irVer;
+}
+static juce::String irfJoin (const float* v, int n) { juce::StringArray a; for (int i = 0; i < n; ++i) a.add (juce::String (v[i], 9)); return a.joinIntoString (","); }
+static float irfNum (const juce::String& t)
+{   // IR Fit writes floats as their 8 hex digits (bit-exact); ours are decimal
+    if (t.length() == 8 && t.containsOnly ("0123456789abcdefABCDEF")) { const juce::uint32 u = (juce::uint32) t.getHexValue64(); float f; std::memcpy (&f, &u, sizeof (f)); return std::isfinite (f) ? f : 0.0f; }
+    return t.getFloatValue();
+}
+std::unique_ptr<juce::XmlElement> ERProcessor::irFitPostToXml (const IrFitPost& p)
+{
+    auto x = std::make_unique<juce::XmlElement> ("IRFITPOST");
+    x->setAttribute ("fine", irfJoin (p.s.fine.data(), irfit::kFineBands)); x->setAttribute ("side", irfJoin (p.s.side.data(), irfit::kSideBands));
+    juce::StringArray t; for (int k = 0; k < p.s.nTaps; ++k) t.add (juce::String (p.s.tapMs[(size_t) k], 9) + ":" + juce::String (p.s.tapL[(size_t) k], 9) + ":" + juce::String (p.s.tapR[(size_t) k], 9));
+    x->setAttribute ("taps", t.joinIntoString (","));
+    x->setAttribute ("pre", (double) p.pre); x->setAttribute ("size", (double) p.size); x->setAttribute ("level", (double) p.level);
+    return x;
+}
+bool ERProcessor::irFitPostFromXml (const juce::XmlElement& x, IrFitPost& p)
+{
+    p = IrFitPost();
+    juce::StringArray a; a.addTokens (x.getStringAttribute ("fine"), ",", ""); for (int k = 0; k < irfit::kFineBands && k < a.size(); ++k) p.s.fine[(size_t) k] = juce::jlimit (-24.0f, 24.0f, irfNum (a[k]));
+    a.clear(); a.addTokens (x.getStringAttribute ("side"), ",", ""); for (int k = 0; k < irfit::kSideBands && k < a.size(); ++k) p.s.side[(size_t) k] = juce::jlimit (-40.0f, 15.0f, irfNum (a[k]));
+    a.clear(); a.addTokens (x.getStringAttribute ("taps"), ",", "");
+    for (auto& t : a)
+    {
+        juce::StringArray q; q.addTokens (t, ":", ""); if (q.size() != 3 || p.s.nTaps >= irfit::kMaxTaps) continue;
+        const int k = p.s.nTaps++; p.s.tapMs[(size_t) k] = juce::jlimit (0.0f, 500.0f, irfNum (q[0])); p.s.tapL[(size_t) k] = irfNum (q[1]); p.s.tapR[(size_t) k] = irfNum (q[2]);
+    }
+    p.pre = (float) x.getDoubleAttribute ("pre", 0); p.size = (float) x.getDoubleAttribute ("size", 100); p.level = (float) x.getDoubleAttribute ("level", 0);
+    p.on = ! p.s.isNeutral();
+    return p.on;
+}
+
+// (1.2) an IR Fit Reverb preset (<IRFIT>, saved by it under Presets/<folder>/<name>.xml) -> an <RVPRESET> of this plug-in.
+// IR Fit runs this same engine: its model (or library snapshot) holds the engine's parameters, bit-exact in "b".
+// Its post stage (fine EQ, side width, early taps) comes along as <IRFITPOST>, at its Advanced amounts. Not carried over: its macro knobs' offsets from the model.
+std::unique_ptr<juce::XmlElement> ERProcessor::irFitToPreset (const juce::XmlElement& x, const juce::File& f)
+{
+    const juce::XmlElement* src = nullptr;
+    if (auto* m = x.getChildByName ("MODEL")) src = m->getChildByName ("ENGINE");
+    if (src == nullptr) src = x.getChildByName ("SNAPSHOT");
+    if (src == nullptr) return nullptr;
+    auto out = std::make_unique<juce::XmlElement> ("RVPRESET");
+    out->setAttribute ("name", f.getFileNameWithoutExtension()); out->setAttribute ("from", "IR Fit Reverb");          // (the file's own presetName can be stale)
+    static const juce::StringArray keep { "mix", "out", "outByp", "outWet" };      // like a built-in preset: the Mix and the output stay
+    for (auto* e : src->getChildWithTagNameIterator ("P"))
+    {
+        const auto id = e->getStringAttribute ("id"); if (keep.contains (id) || apvts.getParameter (id) == nullptr) continue;
+        float v = (float) e->getDoubleAttribute ("v");
+        if (const auto b = e->getStringAttribute ("b"); b.length() == 8)
+        {   const juce::uint32 u = (juce::uint32) b.getHexValue64(); float fv; std::memcpy (&fv, &u, sizeof (fv)); if (std::isfinite (fv)) v = fv; }
+        auto* p = out->createNewChildElement ("P"); p->setAttribute ("id", id); p->setAttribute ("v", (double) v);
+    }
+    for (auto& id : keep) { auto* p = out->createNewChildElement ("P"); p->setAttribute ("id", id); p->setAttribute ("v", (double) value (id.toRawUTF8())); }
+    if (auto* m = x.getChildByName ("MODEL")) if (auto* po = m->getChildByName ("POST"))
+    {   // the model's post stage, as IR Fit plays it (effectivePost): Advanced on / off, the fine EQ's amount, the width per band
+        IrFitPost ip; irFitPostFromXml (*po, ip);
+        auto eng = [src] (const char* id, float d) { for (auto* e : src->getChildWithTagNameIterator ("P")) if (e->getStringAttribute ("id") == id) { const auto b = e->getStringAttribute ("b"); return b.length() == 8 ? irfNum (b) : (float) e->getDoubleAttribute ("v"); } return d; };
+        ip.pre = eng ("predelay", 0); ip.size = eng ("size", 100); ip.level = eng ("level", 0);
+        const auto* adv = x.getChildByName ("ADV");
+        if (adv != nullptr && adv->getIntAttribute ("on", 1) == 0) ip.s = irfit::PostSettings();
+        else
+        {
+            const float amt = juce::jlimit (0.0f, 200.0f, adv != nullptr ? (float) adv->getDoubleAttribute ("fineAmt", 100) : 100.0f);
+            for (auto& g : ip.s.fine) g = g * amt / 100.0f;
+            juce::StringArray w; if (adv != nullptr) w.addTokens (adv->getStringAttribute ("width"), ",", "");
+            for (int k = 0; k < irfit::kSideBands; ++k)
+            {
+                const float wk = juce::jlimit (0.0f, 300.0f, k < w.size() ? w[k].getFloatValue() : 100.0f);
+                ip.s.side[(size_t) k] = juce::jlimit (-40.0f, 15.0f, ip.s.side[(size_t) k] + 20.0f * std::log10 (std::max (0.5f, wk) / 100.0f));
+            }
+        }
+        ip.on = ! ip.s.isNeutral();
+        if (ip.on) out->addChildElement (irFitPostToXml (ip).release());
+    }
+    return out;
+}
+
 bool ERProcessor::loadUserPreset (const juce::File& f)
 {
     const KeepLocked keepLocked (*this);          // (0.8.0) locked parameters keep their values
     auto x = juce::XmlDocument::parse (f);
+    if (x != nullptr && x->hasTagName ("IRFIT")) x = irFitToPreset (*x, f);      // (1.2) an IR Fit Reverb preset: its engine settings
     if (x == nullptr || ! x->hasTagName ("RVPRESET")) return false;
     requestTransition (true);
     apvts.copyState();
@@ -1477,6 +1644,8 @@ bool ERProcessor::loadUserPreset (const juce::File& f)
         { rp->beginChangeGesture(); rp->setValueNotifyingHost (rp->convertTo0to1 ((float) e->getDoubleAttribute ("v"))); rp->endChangeGesture(); }
     if (const juce::File ir (x->getStringAttribute ("ir")); x->hasAttribute ("ir") && ir.existsAsFile()) loadIR (ir);
     if (const juce::File ir (x->getStringAttribute ("tir")); x->hasAttribute ("tir") && ir.existsAsFile()) loadTailIR (ir);
+    { IrFitPost ip; if (auto* e = x->getChildByName ("IRFITPOST")) irFitPostFromXml (*e, ip); setIrFitPost (ip); }      // (1.2) none in the file: off
+    if (x->getStringAttribute ("from") == "IR Fit Reverb" || x->getChildByName ("IRFITPOST") != nullptr) setParam ("tFlatBu", 1.0f);    // (1.2) its build-up as it plays there
     currentPreset = -1; uiState.setProperty ("preset", -1, nullptr); uiState.setProperty ("unit", -1, nullptr);
     autoComp = 0; setParam ("autoLvl", 0);                    // (0.7.1) a saved sound: its own level
     currentUserPreset = x->getStringAttribute ("name", f.getFileNameWithoutExtension()); currentPresetFile = f;
@@ -1509,6 +1678,7 @@ juce::String ERProcessor::loadTailIR (const juce::File& f)
     tIrRawL = std::move (L); tIrRawR = std::move (R); tIrName = shown; lastTailIRFile = f;
     uiState.setProperty ("tIrName", tIrName, nullptr);
     ++tIrVersion;
+    requestLevelMatch();
     return {};
 }
 void ERProcessor::clearTailIR()
@@ -1576,6 +1746,7 @@ juce::String ERProcessor::loadIR (const juce::File& f)
     irName = shown;
     uiState.setProperty ("irName", irName, nullptr);
     reanalyse();
+    requestLevelMatch();
     return {};
 }
 
@@ -2016,6 +2187,29 @@ void ERProcessor::servicePending()
 void ERProcessor::timerCallback()
 {
     stepBatch();
+    {   // (1.2) level match: once the load has settled (its IRs analysed / built), render the reverb once and trim the wet
+        const auto now = juce::Time::getMillisecondCounter();
+        const bool tailIrWait = (int) value ("tSrc") != 0 && ! tIrRawL.empty() && ! tailIrReady.load() && now - lvlReqAt < 4000;
+        if (lvlReq.load() && ! lvlBusy.load() && ! loadBusy.load() && analysing.load() == 0 && ! tailIrWait && now - lvlReqAt > 250)
+        {
+            lvlReq = false;
+            if (! levelMatchOn()) wetTrimDb = 0.0f;
+            else
+            {
+                if (lvlWorker.joinable()) lvlWorker.join();
+                lvlBusy = true;
+                lvlWorker = std::thread ([this]
+                {
+                    ExportOpts o; o.sr = 48000; o.bits = 32; o.tail = true; o.normalize = false; juce::AudioBuffer<float> b; double g = 0;
+                    renderIR (o, b, g);
+                    double e = 0; for (int c = 0; c < b.getNumChannels(); ++c) for (int k = 0; k < b.getNumSamples(); ++k) e += 0.5 * (double) b.getSample (c, k) * b.getSample (c, k);
+                    if (e > 1e-9) wetTrimDb = (float) juce::jlimit (-18.0, 12.0, kRefWetDb - 10 * std::log10 (e));
+                    lvlBusy = false;
+                });
+            }
+        }
+        if (const float t = wetTrimDb.load(); t != lvlShown) { lvlShown = t; uiState.setProperty ("wetTrim", (double) t, nullptr); }
+    }
     {   // (0.9.1) the ER's IR follows its slot (IR A / IR B) and the slot's file
         const int k = erIrSlot() + 2 * (erIrSlot() == 1 ? tIrVersion.load() : 0);
         if (k != lastErKey)
@@ -2031,7 +2225,8 @@ void ERProcessor::timerCallback()
     servicePending();
     {   // the IR tail follows the IR and its settings (built in the background once they settle ~0.2 s)
         double h = targetVersion.load() * 7.31;
-        for (auto* id : { "irtX", "irtLen", "irtSt", "irtLvl", "irtDL", "irtDM", "irtDH", "irtRev", "irtB", "tSrc", "irtAuto", "tEng", "tBody", "erIrSel" }) h = h * 1.000123 + value (id);
+        for (auto* id : { "irtX", "irtLen", "irtSt", "irtLvl", "irtDL", "irtDM", "irtDH", "irtRev", "irtB", "tSrc", "irtAuto", "tEng", "tBody", "erIrSel", "src", "irMode" }) h = h * 1.000123 + value (id);
+        h += irTailStartMs() * 0.917;
         h += tIrVersion.load() * 3.77; h += value ("tIrSel") * 17.3;
         if (h != irtHash) { irtHash = h; irtStable = 0; }
         else if (++irtStable >= 2 && irtSeen != h) { irtSeen = h; buildTailIR(); }
@@ -2154,13 +2349,25 @@ void ERProcessor::renderPreviewER (Preview& out, double lengthMs) const
     if (T && T->valid)
     {
         // the match leaves out Auto Level: it is a listening convenience, the comparison is at the source's own level
-        er::Sig S; S.L = out.L; S.R = out.R;
+        // (1.2) the direct sound is the IR's own (its shape and its left / right balance, at the scale the ER was normalised to),
+        // not a one-sample unit impulse: the features measure everything against the direct sound's energy, so a band-limited
+        // or unbalanced direct in the IR read as a level / envelope error of ~2 dB (the match ~70 with the IR itself playing)
+        constexpr long P = 20;                                  // room for the direct's own start before t0
+        er::Sig S; S.L.assign ((size_t) P, 0.0f); S.R.assign ((size_t) P, 0.0f);
+        S.L.insert (S.L.end(), out.L.begin(), out.L.end()); S.R.insert (S.R.end(), out.R.begin(), out.R.end());
         const float unComp = (float) er::db2g (-autoComp.load());
         for (auto& v : S.L) v *= unComp; for (auto& v : S.R) v *= unComp;
-        const size_t need = (size_t) ((T->Wc + 20) * er::kK);
+        const size_t need = (size_t) (P + (T->Wc + 20) * er::kK);
         if (S.L.size() < need) { S.L.resize (need, 0.0f); S.R.resize (need, 0.0f); }
-        S.L[0] += 1.0f; S.R[0] += 1.0f; S.prep();
-        out.feat = er::features (S, 0, T->Wc, T->floorDb, true);
+        {
+            const long t0 = T->t0, a = std::max (0L, t0 - P), b = std::min (T->sig.n, t0 + std::lround (0.4 * er::kK));
+            float dpk = 0; for (long i = std::max (0L, t0 - 3); i <= std::min (T->sig.n - 1, t0 + 3); ++i) dpk = std::max (dpk, std::max (std::abs (T->sig.L[(size_t) i]), std::abs (T->sig.R[(size_t) i])));
+            const float nrm = 1.0f / std::max (1e-9f, dpk);
+            if (dpk > 0 && ! T->wetOnly) for (long i = a; i < b; ++i) { S.L[(size_t) (P + i - t0)] += T->sig.L[(size_t) i] * nrm; S.R[(size_t) (P + i - t0)] += T->sig.R[(size_t) i] * nrm; }
+            else { S.L[(size_t) P] += 1.0f; S.R[(size_t) P] += 1.0f; }      // (a wet-only IR was measured against a unit direct too)
+        }
+        S.prep();
+        out.feat = er::features (S, P, T->Wc, T->floorDb, true);
         out.d = er::dist (T->F, out.feat); out.hasFeat = true;
     }
 }
@@ -2195,7 +2402,7 @@ void ERProcessor::renderIR (const ExportOpts& o, juce::AudioBuffer<float>& out, 
         cL.resize (n); cR.resize (n);
         for (size_t i = 0; i < n; ++i)
         {
-            const double x = (double) i * ratio; const size_t a = (size_t) x; const float f = (float) (x - (double) a);
+            const double x = (double) i * ratio; const size_t a = std::min ((size_t) x, T->erL.size() - 2); const float f = (float) (x - (double) a);
             cL[i] = T->erL[a] + f * (T->erL[a + 1] - T->erL[a]); cR[i] = T->erR[a] + f * (T->erR[a + 1] - T->erR[a]);
         }
         tEnd = pre + 1000.0 * (double) n / fs;
@@ -2225,6 +2432,12 @@ void ERProcessor::renderIR (const ExportOpts& o, juce::AudioBuffer<float>& out, 
         erToFull (fs, L, R);
         if (withTail) { rv::Fdn f; std::vector<float> tL, tR; renderTail (fs, N, tL, tR, f); for (int i = 0; i < N; ++i) { L[(size_t) i] += tL[(size_t) i]; R[(size_t) i] += tR[(size_t) i]; } }
         finishWet (fs, L, R);
+        if (const auto ip = irFitPost(); ip.on && ! ip.s.isNeutral())
+        {   // (1.2) IR Fit's post stage; the taps at the current Pre-Delay / Size / ER level
+            auto ps = ip.s; const float sz = value ("size") / std::max (1.0f, ip.size), sh = value ("predelay") - ip.pre, tg = (float) er::db2g (value ("level") - ip.level);          // (in the engine's units, as IR Fit 0.3.0)
+            for (int k = 0; k < ps.nTaps; ++k) { ps.tapMs[(size_t) k] = std::max (0.0f, ps.tapMs[(size_t) k] * sz + sh); ps.tapL[(size_t) k] *= tg; ps.tapR[(size_t) k] *= tg; }
+            irfit::Post::apply (ps, L.data(), R.data(), N, fs);
+        }
         out.copyFrom (0, 0, L.data(), N); out.copyFrom (1, 0, R.data(), N);
     }
     if (o.direct) { out.addSample (0, 0, 1.0f); out.addSample (1, 0, 1.0f); }
@@ -2291,6 +2504,8 @@ void ERProcessor::getStateInformation (juce::MemoryBlock& dest)
         st.removeChild (st.getChildWithName ("TIR"), nullptr);
         st.appendChild (ir, nullptr);
     }
+    st.removeChild (st.getChildWithName ("IRFITPOST"), nullptr);
+    if (const auto ip = irFitPost(); ip.on) { juce::ValueTree t ("IRFITPOST"); t.setProperty ("xml", irFitPostToXml (ip)->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()), nullptr); st.appendChild (t, nullptr); }
     if (auto xml = st.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -2299,7 +2514,14 @@ void ERProcessor::setStateInformation (const void* data, int size)
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr) return;
     auto st = juce::ValueTree::fromXml (*xml); if (! st.isValid()) return;
     if (auto u = st.getChildWithName ("ui"); u.isValid()) uiState.copyPropertiesFrom (u, nullptr);
+    limitOn = (bool) uiState.getProperty ("outLimit", true);
+    wetTrimDb = (float) (double) uiState.getProperty ("wetTrim", 0.0); lvlShown = wetTrimDb.load(); lvlReq = false;      // (1.2) a session keeps its level
     auto ir = st.getChildWithName ("IR"), tir = st.getChildWithName ("TIR");
+    {   // (1.2) IR Fit's post stage
+        IrFitPost ip; const auto t = st.getChildWithName ("IRFITPOST");
+        if (t.isValid()) if (auto px = juce::parseXML (t["xml"].toString())) irFitPostFromXml (*px, ip);
+        setIrFitPost (ip); st.removeChild (t, nullptr);
+    }
     st.removeChild (st.getChildWithName ("ui"), nullptr); st.removeChild (ir, nullptr); st.removeChild (tir, nullptr);
     if (tir.isValid())
     {

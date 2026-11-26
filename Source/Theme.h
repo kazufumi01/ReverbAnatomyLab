@@ -43,18 +43,61 @@ inline void setSkin (int i)
     text = C (s.text); muted = C (s.muted); faint = C (s.faint); accent = C (s.accent); onAccent = C (s.onAccent); ok = C (s.ok);
     side = C (s.side); popup = Sf (s.popup); direct = C (s.direct); target = C (s.target); warn = C (s.warn); lightPanels = s.light;
     // (0.10.12) text a little stronger than the palettes (muted and faint most), then the user's three adjustments
+    // (1.2) the contrast's 0 is the old +100 (the look the lab is designed for); the slider goes from there
+    const float cE = adjContrast + 1.0f;
     const auto ext = lightPanels ? juce::Colours::black : juce::Colours::white;
     auto toward = [] (juce::Colour c, juce::Colour t, float a) { return c.interpolatedWith (t, juce::jlimit (0.0f, 0.95f, a)); };
-    text = toward (text, ext, 0.20f + 0.40f * adjText + 0.25f * adjContrast);
-    muted = toward (muted, ext, 0.38f + 0.40f * adjText + 0.25f * adjContrast);
-    faint = toward (faint, ext, 0.36f + 0.40f * adjText + 0.25f * adjContrast);
+    text = toward (text, ext, 0.20f + 0.40f * adjText + 0.25f * cE);
+    muted = toward (muted, ext, 0.38f + 0.40f * adjText + 0.25f * cE);
+    faint = toward (faint, ext, 0.36f + 0.40f * adjText + 0.25f * cE);
     auto bright = [] (juce::Colour c, float b) { return b >= 0 ? c.interpolatedWith (juce::Colours::white, b * 0.25f) : c.interpolatedWith (juce::Colours::black, -b * 0.25f); };
     auto spread = [&] (juce::Colour c, float k) { const auto b = bg; auto f = [k] (float v, float r) { return juce::jlimit (0.0f, 1.0f, r + (v - r) * k); };
                                                   return juce::Colour::fromFloatRGBA (f (c.getFloatRed(), b.getFloatRed()), f (c.getFloatGreen(), b.getFloatGreen()), f (c.getFloatBlue(), b.getFloatBlue()), c.getFloatAlpha()); };
-    const float k = 1.0f + 0.9f * adjContrast;
+    const float k = 1.0f + 0.9f * cE;
     header = spread (header, k); panel = spread (panel, k); well = spread (well, k); line = spread (line, k); grid = spread (grid, k); popup = spread (popup, k);
     bg = bright (bg, adjBright); header = bright (header, adjBright); panel = bright (panel, adjBright); well = bright (well, adjBright);
     line = bright (line, adjBright); grid = bright (grid, adjBright); popup = bright (popup, adjBright);
+}
+// (1.2) surface texture: 0 off, 1 grain, 2 brushed, 3 weave (set by the editor from uiState "bgTex")
+inline int texType = 0;
+// (1.2) the ground's texture: one 256 px tile per type, made once (deterministic noise), white on dark looks / black on light ones
+inline juce::Image backgroundTile (int type, bool light)
+{
+    static juce::Image cache[4][2];
+    auto& img = cache[type][light ? 1 : 0];
+    if (img.isValid()) return img;
+    constexpr int N = 256;
+    img = juce::Image (juce::Image::ARGB, N, N, true);
+    juce::Random rnd (1234 + type);
+    const auto ink = light ? juce::Colours::black : juce::Colours::white;
+    const float k = light ? 0.6f : 1.0f;
+    juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+    std::vector<float> row (N);
+    for (int y = 0; y < N; ++y)
+    {
+        if (type == 2) { float a = 0; for (int x = 0; x < N; ++x) { a = 0.85f * a + 0.15f * rnd.nextFloat(); row[(size_t) x] = a; } }   // brushed: smeared along x
+        for (int x = 0; x < N; ++x)
+        {
+            float a = 0;
+            if (type == 1) a = rnd.nextFloat() * 0.045f;                                             // grain: fine powder-coat noise
+            else if (type == 2) a = (row[(size_t) x] - 0.35f) * 0.10f + rnd.nextFloat() * 0.012f;     // brushed metal
+            else                                                                                      // weave: 4 px diagonal twill + grain
+            {
+                const bool cell = (((x / 4) + (y / 4)) & 1) != 0;
+                const float sh = cell ? (float) ((x + y) & 3) / 3.0f : (float) ((x - y) & 3) / 3.0f;
+                a = 0.012f + 0.028f * sh + rnd.nextFloat() * 0.012f;
+            }
+            bd.setPixelColour (x, y, ink.withAlpha (juce::jlimit (0.0f, 1.0f, a * k)));
+        }
+    }
+    return img;
+}
+inline void texture (juce::Graphics& g, juce::Rectangle<float> r, float radius, float opacity = 1.0f)
+{
+    if (texType <= 0 || r.isEmpty()) return;
+    juce::Graphics::ScopedSaveState ss (g);
+    juce::Path p; p.addRoundedRectangle (r, radius); g.reduceClipRegion (p);
+    g.setTiledImageFill (backgroundTile (texType, lightPanels), 0, 0, opacity); g.fillRect (r);
 }
 inline juce::Colour comboBg() { return lightPanels ? juce::Colours::white : panel.brighter (0.06f); }
 inline juce::Colour shade (float a)  { return lightPanels ? juce::Colours::black.withAlpha (a * 0.25f) : juce::Colours::black.withAlpha (a); }

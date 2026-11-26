@@ -9,8 +9,12 @@
 // each part's colour (the detail panel's frames and the titles' underline)
 inline juce::Colour sectionColour (int id)
 {
-    switch (id) { case 3: return juce::Colour (0xff7d8fae); case 0: return juce::Colour (0xffd0893a); case 1: return juce::Colour (0xff3d7fd6);
-                  case 7: return juce::Colour (0xff9a6cc8); case 8: return juce::Colour (0xffb07a3a); case 9: return juce::Colour (0xff5d7fb0); case 10: return juce::Colour (0xff4d9a9a); case 11: return juce::Colour (0xff6a9ab0); case 4: return juce::Colour (0xff3fa36a); case 5: return juce::Colour (0xffc65a50); default: return juce::Colour (0xff7a5cc0); }
+    // (1.2) three colours, by what the controls do: teal = space / time (ER), blue = decay (TAIL), amber = tone (INPUT filters);
+    // every other part stays neutral
+    const juce::Colour blue  = theme::lightPanels ? juce::Colour (0xff1f6fd1) : juce::Colour (0xff5aa9ff);
+    const juce::Colour amber = theme::lightPanels ? juce::Colour (0xffc08a00) : juce::Colour (0xffffcc4d);
+    const juce::Colour neutral = theme::lightPanels ? theme::line.darker (0.35f) : theme::line.brighter (0.6f);
+    switch (id) { case 0: return theme::accent; case 1: return blue; case 3: return amber; default: return neutral; }
 }
 class PageTabs : public juce::Component, private juce::Timer
 {
@@ -74,7 +78,7 @@ public:
             if (pid != nullptr)
             {
                 auto pr = powerRect (k);
-                g.setColour (pwr ? juce::Colour (0xff3fae6a) : theme::faint.withAlpha (0.35f)); g.fillEllipse (pr);
+                g.setColour (pwr ? theme::accent : theme::faint.withAlpha (0.35f)); g.fillEllipse (pr);
                 g.setColour (theme::text); g.drawEllipse (pr, 1.3f);
                 g.setColour (pwr ? juce::Colours::white : theme::muted); g.drawLine (pr.getCentreX(), pr.getY() + 3.5f, pr.getCentreX(), pr.getCentreY() - 0.5f, 1.6f);
             }
@@ -277,8 +281,10 @@ public:
             const float w = juce::GlyphArrangement::getStringWidth (theme::ui (10.5f, true), t) + 18;
             juce::Rectangle<float> b (x, 2, w, (float) getHeight() - 4); r.push_back ({ b, i }); x += w + 3;
             const bool on = layer() == i;
-            g.setColour (on ? theme::text : theme::shade (0.3f)); g.fillRoundedRectangle (b, 3.0f);
-            g.setColour (on ? theme::panel : theme::muted); g.setFont (theme::ui (10.5f, true)); g.drawText (t, b, juce::Justification::centred);
+            // off: a raised button (ground + frame) so it reads as clickable; on: filled
+            g.setColour (on ? theme::text : theme::comboBg()); g.fillRoundedRectangle (b, 3.0f);
+            if (! on) { g.setColour (theme::line.brighter (0.25f)); g.drawRoundedRectangle (b.reduced (0.5f), 3.0f, 1.0f); }
+            g.setColour (on ? theme::panel : theme::text.withAlpha (0.85f)); g.setFont (theme::ui (10.5f, true)); g.drawText (t, b, juce::Justification::centred);
         }
     }
     void mouseDown (const juce::MouseEvent& e) override { for (auto& [b, i] : r) if (b.contains (e.position)) { setLayer (i); return; } }
@@ -344,7 +350,7 @@ public:
     // reverb time = blue, EQ = yellow; the input spectrum stays out of both (violet)
     static juce::Colour rtCol() { return theme::lightPanels ? juce::Colour (0xff1f6fd1) : juce::Colour (0xff5aa9ff); }
     static juce::Colour eqCol() { return theme::lightPanels ? juce::Colour (0xffc08a00) : juce::Colour (0xffffcc4d); }
-    static juce::Colour inCol() { return theme::lightPanels ? juce::Colour (0xff8a64b8) : juce::Colour (0xffb592e0); }
+    static juce::Colour inCol() { return theme::muted; }          // (1.2) the input spectrum: neutral
     virtual void dragTo (int i, juce::Point<float> p, juce::Point<float> start, bool fine) = 0;
     virtual void qStep (int i, float steps) = 0;
     virtual void resetPoint (int i) = 0;
@@ -755,7 +761,17 @@ public:
         g.setColour (on ? eqCol() : eqCol().withAlpha (0.35f)); g.strokePath (p, juce::PathStrokeType (2.0f));
         g.restoreState();
         for (int i = 0; i < 6; ++i) if (shown (i)) drawNode (g, i, eqCol().withAlpha (on ? 1.0f : 0.4f), juce::String (i + 1), ph.value (bid (i)) > 0.5f);
-        for (int i = 6; i < 8; ++i) { const auto c = pos (i); g.setColour (i == sel ? theme::text : eqCol().darker (0.35f)); g.fillRect (c.x - 4, c.y - 7, 8.0f, 14.0f); }
+        for (int i = 6; i < 8; ++i)
+        {
+            const auto c = pos (i); g.setColour (i == sel ? theme::text : eqCol().darker (0.35f)); g.fillRect (c.x - 4, c.y - 7, 8.0f, 14.0f);
+            const char* slopes[6] = { "6", "12", "18", "24", "36", "48" };
+            const char* sid = i == 6 ? "eqLCS" : "eqHCS";
+            g.setColour (theme::muted); g.setFont (theme::mono (8.5f));
+            const float lx = juce::jlimit (ax.r.getX(), std::max (ax.r.getX(), ax.r.getRight() - 96.0f), c.x - 48.0f);    // stays inside the plot at 20 Hz / 20 kHz
+            const float ly = std::max (ax.r.getY(), c.y - 20.0f);
+            g.drawText (juce::String (i == 6 ? "HP " : "LP ") + slopes[juce::jlimit (0, 5, (int) ph.value (sid))] + " dB/oct",
+                        juce::Rectangle<float> (lx, ly, 96.0f, 12.0f), juce::Justification::centred);
+        }
     }
     void paint (juce::Graphics& g) override
     {
@@ -788,7 +804,7 @@ public:
             if (! st) { p.startNewSubPath (px, y); st = true; } else p.lineTo (px, y);
         }
         const bool on = mode != masterEq || ph.value ("eqOn") > 0.5f;
-        const auto col = mode == erFilter ? theme::side : mode == tailFilter ? theme::target : theme::accent;
+        const auto col = eqCol();                      // (1.2) every filter is "tone": amber, like the master EQ
         g.setColour (on ? col : theme::faint); g.strokePath (p, juce::PathStrokeType (2.0f));
         g.restoreState();
         g.setFont (theme::ui (9.5f));
@@ -850,7 +866,20 @@ protected:
     }
     void qStep (int i, float st) override
     {
-        if (mode == masterEq) { if (i < 6) ph.set (qid (i), (float) juce::jlimit (0.3, 10.0, ph.value (qid (i)) * std::pow (1.12, st))); return; }
+        if (mode == masterEq)
+        {
+            if (i < 6) ph.set (qid (i), (float) juce::jlimit (0.3, 10.0, ph.value (qid (i)) * std::pow (1.12, st)));
+            else
+            {
+                const char* sid = i == 6 ? "eqLCS" : "eqHCS";
+                if (auto* pr = ph.get (sid))
+                {
+                    const int v = juce::jlimit (0, 5, (int) ph.value (sid) + (st > 0 ? 1 : st < 0 ? -1 : 0));
+                    pr->beginChangeGesture(); pr->setValueNotifyingHost (pr->convertTo0to1 ((float) v)); pr->endChangeGesture();
+                }
+            }
+            return;
+        }
         if (i > 1) return;
         const char* sid = slId (i);
         if (auto* pr = ph.get (sid)) { const int v = juce::jlimit (0, 5, (int) ph.value (sid) + (st > 0 ? 1 : st < 0 ? -1 : 0)); pr->beginChangeGesture(); pr->setValueNotifyingHost (pr->convertTo0to1 ((float) v)); pr->endChangeGesture(); }
@@ -1272,6 +1301,12 @@ public:
         const float depth = std::max (6.0f, ph.value ("dkDepth"));
         auto Y = [&] (float db) { return plot.getY() + juce::jlimit (0.0f, 1.0f, -db / depth) * plot.getHeight(); };
         g.setColour (theme::grid); for (int d = 0; d <= (int) depth; d += 6) g.drawHorizontalLine ((int) Y ((float) -d), plot.getX(), plot.getRight());
+        const float keyDb = P.mDuckKey.load();
+        // the key level and the threshold as numbers (the bars' scale is gain reduction, not level)
+        g.setFont (theme::mono (8.5f));
+        g.setColour (keyDb > ph.value ("dkThr") ? theme::warn : theme::faint);
+        g.drawText ("KEY " + juce::String ((int) std::round (keyDb)) + " / THR " + juce::String ((int) std::round (ph.value ("dkThr"))) + " dB",
+                    (int) plot.getRight() - 130, (int) r.getY() + 2, 124, 12, juce::Justification::centredRight);
         g.setColour (theme::faint); g.setFont (theme::mono (8.5f));
         g.drawText ("0", plot.getX(), plot.getY() - 11, 20, 10, juce::Justification::centredLeft);
         g.drawText (minus ("-" + juce::String ((int) depth)), plot.getX(), plot.getBottom() + 1, 30, 10, juce::Justification::centredLeft);
@@ -1282,7 +1317,11 @@ public:
             for (int b = 0; b < n; ++b)
             {
                 const float db = std::min (0.0f, P.mDuck[(size_t) b].load());
-                auto bar = juce::Rectangle<float>::leftTopRightBottom (plot.getX() + b * w + 1, plot.getY(), plot.getX() + (b + 1) * w - 1, Y (db));
+                auto bar = juce::Rectangle<float>::leftTopRightBottom (
+                    plot.getX() + b * w + 1,
+                    plot.getY(),
+                    plot.getX() + (b + 1) * w - 1,
+                    Y (db));
                 g.setColour (theme::accent.withAlpha (0.85f)); g.fillRect (bar);
             }
             if (mode == 2 || mode == 3)

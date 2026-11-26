@@ -57,7 +57,7 @@ public:
         view.onDesignChange = [this] { applyDesign(); };
         view.zoom.get = [this] { return zoom; };
         view.zoom.set = [this] (float z) { setZoom (z); };
-        float z = proc.uiState.hasProperty ("zoom") ? (float) proc.uiState.getProperty ("zoom") : (float) ZoomPrefs::get ("rvlab.zoom", 1.0);
+        float z = proc.uiState.hasProperty ("zoom") ? (float) proc.uiState.getProperty ("zoom") : (float) ZoomPrefs::get ("rvlab.zoom", 0.75);
         setResizable (true, true);
         setResizeLimits (juce::roundToInt (baseW * 0.5f), juce::roundToInt (baseH * 0.5f), juce::roundToInt (baseW * 2.5f), juce::roundToInt (baseH * 2.5f));
         if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) baseW / (double) baseH);

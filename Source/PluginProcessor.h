@@ -6,6 +6,7 @@
 #include "TailDsp.h"
 #include "DynMod.h"
 #include "IrFit.h"
+#include "IRFitPost.h"
 #include <unordered_map>
 #include "Params.h"
 #include "Presets.h"
@@ -56,7 +57,15 @@ public:
     void setParam (const char* id, float v);
     // parameter lock (0.8.0)
     juce::StringArray lockedIds() const; bool isLocked (const juce::String& id) const; void setLocked (const juce::String& id, bool on);
-    std::atomic<bool> snapReq { false }; int snapState = 0, lastTailKey = -1; float snapG = 1.0f; bool snapOn = false, snapEnabled = true; std::vector<float> snapBuf;     // (0.8.1) no morph on loads
+    std::atomic<bool> snapReq { false }; int snapState = 0, lastTailKey = -1; float snapG = 1.0f; bool snapOn = false, snapEnabled = true; std::vector<float> snapBuf;
+    std::atomic<bool> loadBusy { false }; int snapHold = 0;     // (1.2) a load in progress: the tail waits silent until every parameter is in, then everything jumps     // (0.8.1) no morph on loads
+    // (1.2) IR Fit Reverb's own stage after the wet (its presets: the fine EQ, the side width per band, the early taps),
+    // at the levels its Advanced settings had; the taps follow Pre-Delay / Size / ER Level away from the values they were fitted at
+    struct IrFitPost { irfit::PostSettings s; float pre = 0, size = 100, level = 0; bool on = false; };
+    void setIrFitPost (const IrFitPost& p);                     // any thread (the audio thread takes it at a block)
+    IrFitPost irFitPost() const { juce::SpinLock::ScopedLockType l (irLock); return irPend; }
+    static std::unique_ptr<juce::XmlElement> irFitPostToXml (const IrFitPost& p);
+    static bool irFitPostFromXml (const juce::XmlElement& x, IrFitPost& p);
     struct KeepLocked { explicit KeepLocked (ERProcessor&); ~KeepLocked(); ERProcessor& p; std::vector<std::pair<juce::String, float>> v; };
     void applyPreset (int index);
     void applyPresetPart (int index, const juce::String& section);    // only that part of a built-in preset (the rest stays)
@@ -145,6 +154,7 @@ public:
     juce::File saveSectionPreset (const juce::String& sec, const juce::String& name);
     bool loadSectionPreset (const juce::File& f);
     bool loadUserPreset (const juce::File& f);
+    std::unique_ptr<juce::XmlElement> irFitToPreset (const juce::XmlElement& x, const juce::File& f);   // (1.2) an IR Fit Reverb preset
     juce::String currentUserPreset;
     juce::File currentPresetFile;                      // (0.11.0) the file of the loaded user / library preset (for the ◀▶ order)
 
@@ -187,7 +197,7 @@ public:
 
     void poll() { timerCallback(); }               // tests
     // live values for the editor (LFOs, envelope, matrix sums, ducking GR per band, gate)
-    std::atomic<float> mLfo1 { 0 }, mLfo2 { 0 }, mEnv { 0 }, mGate { 1 }; std::array<std::atomic<float>, dm::kDst> mSum {}; std::array<std::atomic<float>, dm::Ducker::kSpec> mDuck {}; std::atomic<int> mDuckN { 0 };
+    std::atomic<float> mLfo1 { 0 }, mLfo2 { 0 }, mEnv { 0 }, mGate { 1 }, mDuckKey { -60.0f }; std::array<std::atomic<float>, dm::kDst> mSum {}; std::array<std::atomic<float>, dm::Ducker::kSpec> mDuck {}; std::atomic<int> mDuckN { 0 };
     // IR -> algorithm presets in one go: each IR is analysed, its ER rebuilt as ALGO and its tail as ALGO, and the result
     // saved as a user preset (no IR needed to load it). The settings from before the batch come back at the end.
     // applyOnly: one IR, the result stays on (no preset saved, nothing restored) - "rebuild this IR precisely"
@@ -219,7 +229,10 @@ public:
     void finishWet (double fs, std::vector<float>& L, std::vector<float>& R) const;
     // measurement of the whole reverb (background, starts by itself when the settings settle)
     void startMeasure();
+    bool irTailFollowsEr() const;                     // (1.2) ER = Convolution of the same IR the tail plays: the tail continues the ER as the IR
+    double irTailStartMs() const;                     // (1.2) IR Tail Start, or the ER window's end when the ER plays the same IR
     rv::Measure measurement() const { std::lock_guard<std::mutex> l (measMutex); return meas; }
+    rv::Measure measurementWithDirect() const { std::lock_guard<std::mutex> l (measMutex); return measD; }     // (1.2) the same with a unit direct sound (to compare with an IR)
     std::atomic<int> measVersion { 0 }; std::atomic<bool> measuring { false };
     // ---------- the IR tail (TAIL source IR / IR + ALGO) ----------
     std::atomic<bool> tailIrReady { false }; std::atomic<int> irtVersion { 0 };
@@ -254,9 +267,9 @@ private:
     er::Settings tailFilterSettings() const; er::TailFDN tail;
     void colorTail (double fs, std::vector<float>& L, std::vector<float>& R) const;
     rv::Fdn fdn; rv::InputFilter inF; rv::MasterEQ meq; rv::Fdn previewFdn; bool previewFdnReady = false;
-    std::vector<float> tdBuf[2]; int tdW = 0; double tdCur = 0; std::array<float, 128> revSnap {}; std::array<float, 64> filtCur {}, filtTgt {}; int filtSlopes[2] {}; bool filtInit = false;
+    std::vector<float> tdBuf[2]; int tdW = 0; double tdCur = 0; std::array<float, 128> revSnap {}; std::array<float, 64> filtCur {}, filtTgt {}; int filtSlopes[4] {}; bool filtInit = false;
     void glideFilters (int n, bool inFilter, bool force); float erOnG = 1, tailG = 1, outW = 1;
-    mutable std::mutex measMutex; rv::Measure meas; std::thread measWorker; double measHash = 0, measSeen = -1; int measStable = 0; std::atomic<bool> measCancel { false };
+    mutable std::mutex measMutex; rv::Measure meas, measD; std::thread measWorker; double measHash = 0, measSeen = -1; int measStable = 0; std::atomic<bool> measCancel { false };
     juce::dsp::Convolution conv { juce::dsp::Convolution::Latency { 0 } };
     juce::dsp::Convolution tailConv { juce::dsp::Convolution::NonUniform { 1024 } };       // the IR tail (zero latency)
     juce::AudioBuffer<float> cIn; double tdCur2 = -1; int lastTsrc = 0; bool tailIdle = false, convWarm = false, convRunning = false; int convWarmBlocks = 0;
@@ -270,6 +283,7 @@ private:
     std::atomic<int> irTapIdx { 0 }; er::IrSet irTaps[2]; std::atomic<int> irTapsVersion { 0 }; int seenIrVersion = -1;
     std::atomic<bool> convReady { false };
     float dryG = 1, wetG = 1, bypG = 0;
+    irfit::Post irPost; IrFitPost irPend, irCur; mutable juce::SpinLock irLock; std::atomic<int> irVer { 0 }; int irSeen = -1;
     // preset / source switching: the wet path fades out, holds while the new settings land, then fades in
     enum class Trans { normal, out, hold, in };
     Trans trans = Trans::normal; int tCount = 0, tLen = 1, transSeen = 0; float tGain = 1, tFrom = 1, tPre = 1; bool holdDone = false; std::vector<float> gPre, gPost;
@@ -286,6 +300,17 @@ private:
     std::vector<float> irRawL, irRawR;                 // 48 kHz original (for re-analysis and the saved state)
     std::array<float, 4> lastIrOpts { -1, -1, -1, -1 };
     std::thread worker; std::atomic<bool> cancel { false };
+    // (1.2) level match on loads: a preset / an IR / a tail IR is rendered once (ER + tail, as heard) and the wet is trimmed to the
+    // plug-in's reference loudness (kRefWetDb), so switching does not jump in level. uiState "lvlMatch" (default on), "wetTrim" (dB)
+public:
+    void requestLevelMatch() { lvlReq = true; lvlReqAt = juce::Time::getMillisecondCounter(); }
+    bool levelMatchOn() const { return (bool) uiState.getProperty ("lvlMatch", true); }
+    void setLevelMatchOn (bool on) { uiState.setProperty ("lvlMatch", on, nullptr); if (on) requestLevelMatch(); else { wetTrimDb = 0.0f; uiState.setProperty ("wetTrim", 0.0, nullptr); } }
+    std::atomic<float> wetTrimDb { 0.0f };
+    std::atomic<bool> limitOn { true }; std::atomic<float> limGR { 0.0f };       // (1.2) output safety limiter (uiState "outLimit") and its gain reduction (dB, decaying)
+    float limG = 1.0f;
+private:
+    std::atomic<bool> lvlReq { false }, lvlBusy { false }; juce::uint32 lvlReqAt = 0; std::thread lvlWorker; float wetTrimG = 1.0f; float lvlShown = 0.0f;
     std::thread r2pWorker; std::mutex r2pMutex; bool r2pReady = false; er::FitP r2pFit; er::RoomP r2pRoom; int r2pResScore = 0, r2pResKind = 0; float r2pEarly = 20;
     void joinWorker() { cancel = true; if (worker.joinable()) worker.join(); cancel = false; }
 

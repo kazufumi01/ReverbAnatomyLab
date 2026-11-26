@@ -51,6 +51,7 @@ class Echogram : public juce::Component
 public:
     Echogram (ParamHelp& h) : ph (h) {}
     const Preview* prev = nullptr; std::shared_ptr<const er::Target> tgt;
+    int tailScore = -1, allScore = -1;             // (1.2) the tail's match and ER + tail together (-1 = none)
     // compact = the sub monitor: always the whole reverb (ER + tail, continuous), no view tabs
     bool compact = false;
     static constexpr int kMinFullH = 112;          // the smallest height that keeps the full echogram (tabs, spans, scale)
@@ -96,8 +97,10 @@ public:
             const float w = juce::GlyphArrangement::getStringWidth (theme::ui (10.5f, true), tabs[i]) + 16;
             juce::Rectangle<float> r (tx, 5, w, 20); tabR.push_back ({ r, i }); tx += w + 3;
             const bool on = view() == i;
-            g.setColour (on ? theme::text : theme::shade (0.3f)); g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (on ? theme::panel : theme::muted); g.setFont (theme::ui (10.5f, true)); g.drawText (tabs[i], r, juce::Justification::centred);
+            // off: a raised button (ground + frame) so it reads as clickable; on: filled
+            g.setColour (on ? theme::text : theme::comboBg()); g.fillRoundedRectangle (r, 3.0f);
+            if (! on) { g.setColour (theme::line.brighter (0.25f)); g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f); }
+            g.setColour (on ? theme::panel : theme::text.withAlpha (0.85f)); g.setFont (theme::ui (10.5f, true)); g.drawText (tabs[i], r, juce::Justification::centred);
         }
         // span buttons
         const int spans[] = { 50, 100, 200, 400, 1000, 3000, 0 };
@@ -314,12 +317,22 @@ public:
         }
         // score chip
         if (! compact && prev != nullptr && prev->hasFeat)
-        {
-            juce::Rectangle<float> r (plot.getRight() - 112, plot.getY() + 8, 104, 40);
+        {   // (1.2) ER, TAIL and both together when the tail's match is known
+            struct Cell { juce::String k; int v; };
+            std::vector<Cell> cells { { tailScore >= 0 ? juce::String ("ER") : ph.tr ("一致度", "MATCH"), prev->d.score } };
+            if (tailScore >= 0) cells.push_back ({ "TAIL", tailScore });
+            if (allScore >= 0) cells.push_back ({ ph.tr ("全体", "ALL"), allScore });
+            const float cw = cells.size() == 1 ? 104.0f : 62.0f, w = cw * (float) cells.size() + 8.0f * (cells.size() > 1 ? 1.0f : 0.0f);
+            juce::Rectangle<float> r (plot.getRight() - 8 - w, plot.getY() + 8, w, 40);
             g.setColour (theme::panel.withAlpha (0.92f)); g.fillRoundedRectangle (r, 5.0f);
             g.setColour (theme::target); g.drawRoundedRectangle (r, 5.0f, 1.2f);
-            g.setFont (theme::ui (9.5f)); g.setColour (theme::muted); g.drawText (ph.tr ("一致度", "MATCH"), r.withHeight (14).translated (0, 3), juce::Justification::centred);
-            g.setFont (theme::mono (18.0f, true)); g.setColour (theme::text); g.drawText (juce::String (prev->d.score), r.withTrimmedTop (14), juce::Justification::centred);
+            auto in = r.reduced (cells.size() > 1 ? 4.0f : 0.0f, 0.0f);
+            for (size_t i = 0; i < cells.size(); ++i)
+            {
+                auto c = in.removeFromLeft (cw);
+                g.setFont (theme::ui (9.5f)); g.setColour (theme::muted); g.drawText (cells[i].k, c.withHeight (14).translated (0, 3), juce::Justification::centred);
+                g.setFont (theme::mono (cells.size() > 1 ? 16.0f : 18.0f, true)); g.setColour (theme::text); g.drawText (juce::String (cells[i].v), c.withTrimmedTop (14), juce::Justification::centred);
+            }
         }
         // cursor read-out
         if (hover && plot.contains (mouse))
@@ -688,6 +701,10 @@ public:
     bool forceIR = false;                         // the "IR analysis" monitor: always the IR, whatever the ER plays
     std::function<void (const juce::String&, const juce::String&)> onFlash;
     // the analysed IR to the ER and / or to the tail, each as the IR itself, an algorithm or a room
+public:
+    // (1.2) the sends of the old "To ER / To TAIL" menus, for SOURCE's IR card (1 / 2 / 3: ER as IR / ALGO / ROOM; 11 / 12 / 13: the tail)
+    void doSend (int r) { sendResult (juce::Component::SafePointer<InfoPanel> (this), r); }
+private:
     void sendMenu (bool toER)
     {
         juce::PopupMenu m;
@@ -706,7 +723,10 @@ public:
             m.addItem (13, ph.tr ("部屋で再現（ROOM：残響時間から部屋を推定）", "Rebuild as a room (ROOM: room fitted to the reverb time)"));
         }
         juce::Component::SafePointer<InfoPanel> safe (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toER ? &fitBtn : &roomBtn), [safe] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toER ? &fitBtn : &roomBtn), [safe] (int r) { sendResult (safe, r); });
+    }
+    static void sendResult (juce::Component::SafePointer<InfoPanel> safe, int r)
+    {
         {
             if (safe == nullptr || r <= 0) return;
             auto& P = safe->ph.proc;
@@ -738,16 +758,16 @@ public:
                     (*tryFit) (25);
                 }
             }
-        });
+        }
     }
+public:
     juce::TextButton fitBtn, clearBtn, loadBtn, neutralBtn, roomBtn;
 
     void resized() override
     {
         auto all = getLocalBounds().reduced (12);
         auto r = all.removeFromBottom (28);
-        all.removeFromBottom (6);
-        neutralBtn.setBounds (all.removeFromBottom (24).removeFromRight (230));
+        neutralBtn.setBounds (getLocalBounds().reduced (12).removeFromBottom (24).removeFromRight (230));
         loadBtn.setBounds (r.removeFromLeft (96)); r.removeFromLeft (5);
         clearBtn.setBounds (r.removeFromLeft (52)); r.removeFromLeft (5);
         fitBtn.setBounds (r.removeFromLeft (108)); r.removeFromLeft (5);
@@ -763,10 +783,8 @@ public:
         neutralBtn.setVisible ((int) ph.value ("src") == 2 && tgt != nullptr && ! ph.proc.nonNeutralVoiceColor().isEmpty());
         setHelp (neutralBtn, "Reset VOICE / COLOR", "VOICE と COLOR（Predelay・Size・Width・Diffusion・フィルター・ER Level・Bandwidth・Bits・Wander）を初期値に戻します。IR の ER をそのままの形で聴き、比べるときに使います（Undo で戻せます）。",
                  "Puts VOICE and COLOR (Predelay, Size, Width, Diffusion, filters, ER Level, Bandwidth, Bits, Wander) back to their defaults, to hear and compare the IR's ER as it is (undoable).");
-        const bool ir = (int) ph.value ("src") == 2 || forceIR;
-        loadBtn.setVisible (ir); clearBtn.setVisible (ir && tgt != nullptr);
-        fitBtn.setVisible (ir && tgt != nullptr && tgt->valid);
-        roomBtn.setVisible (ir && tgt != nullptr && tgt->valid);
+        // (1.2) load / clear / to ER / to TAIL live on SOURCE's IR card (its -> ALGO menu has the ROOM rebuilds too)
+        for (auto* b : { &loadBtn, &clearBtn, &fitBtn, &roomBtn }) b->setVisible (false);
         setHelp (fitBtn, "To ER", "解析した IR を ER へ：IR のまま／アルゴリズム（ALGO）で再現／部屋（ROOM）で再現。", "The analysed IR to the ER: as the IR / rebuilt with the algorithm (ALGO) / rebuilt as a room (ROOM).");
         setHelp (roomBtn, "To TAIL", "解析した IR をテールへ：IR のまま／アルゴリズム（ALGO）で再現／部屋（ROOM）で再現（残響時間に合う部屋の大きさと材質）。ER と TAIL は別々に選べます。", "The analysed IR to the tail: as the IR / rebuilt with the algorithm (ALGO) / rebuilt as a room (ROOM: the size and materials that fit the reverb time). ER and TAIL are chosen separately.");
         if ((false)) setHelp (roomBtn, "Fit -> ROOM", "IR の ER にいちばん近い直方体の部屋（寸法・音源とリスナーの位置・壁と床の材質）を鏡像法で探し、ROOM に切り替えます（数秒）。左右・前後を入れ替えた部屋は同じ反射になるので、答えはそのうちの一つです。プレートや実機の IR は部屋の形がないので一致度が低く出ます。Undo で戻せます。",
@@ -788,15 +806,37 @@ public:
             const juce::String nm (focusIr == 0 ? "IR A" : "IR B");
             g.drawFittedText (ph.ja() ? nm + juce::String::fromUTF8 (" は ER に送ると解析されます（いまは ER の IR を表示）") : nm + " is analysed once it feeds the ER (showing the ER's IR)", r.removeFromTop (28), juce::Justification::topLeft, 2, 0.8f);
         }
-        if (src == 2) paintIR (g, r); else paintPattern (g, r);
+        // (1.2) the text wraps in full and the pane scrolls (mouse wheel) when it is longer than the pane, instead of being cut
+        const int btnH = src == 2 && neutralBtn.isVisible() ? 30 : 0;
+        const auto vis = r.withTrimmedBottom (btnH);
+        viewH = vis.getHeight();
+        scrollY = juce::jlimit (0, std::max (0, contentH - viewH), scrollY);
+        g.saveState(); g.reduceClipRegion (vis);
+        auto big = vis.withHeight (vis.getHeight() + 6000).translated (0, -scrollY); const int y0 = big.getY();
+        if (src == 2) paintIR (g, big); else paintPattern (g, big);
+        g.restoreState();
+        contentH = big.getY() - y0;
+        if (contentH > viewH + 2)
+        {   // a thin scroll bar on the right
+            const float f = (float) viewH / (float) contentH, h = std::max (16.0f, vis.getHeight() * f), y = vis.getY() + (vis.getHeight() - h) * (float) scrollY / (float) std::max (1, contentH - viewH);
+            g.setColour (theme::muted.withAlpha (0.5f)); g.fillRoundedRectangle ((float) getWidth() - 7.0f, y, 3.0f, h, 1.5f);
+        }
+    }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
+    {
+        const int before = scrollY;
+        scrollY = juce::jlimit (0, std::max (0, contentH - viewH), scrollY - (int) std::round (w.deltaY * 120.0f));
+        if (scrollY != before) repaint();
     }
 private:
+    int scrollY = 0, contentH = 0, viewH = 0;
     void text (juce::Graphics& g, juce::Rectangle<int>& r, const juce::String& s, float px, juce::Colour c, int lines, bool bold = false)
     {
         g.setColour (c); g.setFont (theme::ui (px, bold));
         juce::AttributedString as; as.append (s, theme::ui (px, bold), c); as.setWordWrap (juce::AttributedString::byWord);
         juce::TextLayout tl; tl.createLayout (as, (float) r.getWidth());
-        const int h = std::min ({ (int) std::ceil (tl.getHeight()), (int) (lines * px * 1.45f), r.getHeight() });
+        juce::ignoreUnused (lines);                                     // (1.2: no line limit; the pane scrolls)
+        const int h = std::min ((int) std::ceil (tl.getHeight()), r.getHeight());
         if (r.getHeight() < (int) (px * 1.2f) || h <= 0) { r.setHeight (0); return; }    // no room left: stop rather than overlap
         g.saveState(); g.reduceClipRegion (r.withHeight (h));
         tl.draw (g, r.removeFromTop (h).toFloat()); g.restoreState(); r.removeFromTop (std::min (6, r.getHeight()));
@@ -828,7 +868,7 @@ private:
             if (hs.empty()) text (g, r, ph.tr ("ほぼ一致しています。最後は耳で確認を。", "Close match. Confirm by ear."), 11.0f, theme::ok, 1);
         }
     }
-    void paintPattern (juce::Graphics& g, juce::Rectangle<int> r)
+    void paintPattern (juce::Graphics& g, juce::Rectangle<int>& r)
     {
         const int pi = ph.proc.currentPreset;
         const auto& P = presets();
@@ -854,10 +894,8 @@ private:
             g.setColour (theme::muted); g.setFont (theme::ui (10.5f)); g.drawText (rw[1], row, juce::Justification::centredLeft);
         }
     }
-    void paintIR (juce::Graphics& g, juce::Rectangle<int> r)
+    void paintIR (juce::Graphics& g, juce::Rectangle<int>& r)
     {
-        r.removeFromBottom (34);
-        if (neutralBtn.isVisible()) r.removeFromBottom (30);
         if (ph.proc.analysing.load()) { text (g, r, ph.tr ("解析中…", "Analysing..."), 13.0f, theme::accent, 1, true); }
         if (! tgt || ! tgt->valid)
         {
