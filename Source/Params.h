@@ -38,7 +38,9 @@ inline const char* const ids[] = {
     // 1.2: the master EQ's cut slopes; the energy-correct two-slope split from IR Fit Reverb (its presets load here)
     "eqLCS", "eqHCS", "tEdW",
     // 1.2: the tail's build-up as IR Fit Reverb 0.3.2 plays it (a flat dense FIR); on by default
-    "tFlatBu" };
+    "tFlatBu",
+    // 1.2.x: the share of the modulation in the feedback path (ReverbProfiler)
+    "tModFb" };
 }
 
 inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
@@ -283,5 +285,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     ch ("eqHCS", "EQ High Cut Slope", { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" }, 1);
     fl ("tEdW", "Initial Decay Balance", 0.0f, 1.0f, 1.0f);          // (1.2, IR Fit Reverb) 0 = the original 80/20 amplitude split, 1 = energy-correct
     bo ("tFlatBu", "Flat Build-up", true);          // (1.2) on for every preset: no fixed resonances in the build-up
+    // 1.2: the share of the modulation applied on the way back into the lines (0 = all at the read, as before).
+    //      The first pass through the lines stays unmodulated; each pass adds its part (the tail decorrelates gradually)
+    fl ("tModFb", "Mod Feedback", 0.0f, 100.0f, 0.0f, -1, "%");
     return L;
 }

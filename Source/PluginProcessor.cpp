@@ -245,7 +245,7 @@ rv::TailSettings ERProcessor::tailSettings (double) const
 {
     rv::TailSettings t;
     t.sizeMs = tailFromRoom() ? er::roomTailSizeMs (tailRoomP()) : (double) value ("tSize"); t.diffusion = value ("tDiff") / 100.0;
-    t.modDepthMs = value ("tModD") / 100.0 * 1.2; t.modRate = value ("tModR");
+    t.modDepthMs = value ("tModD") / 100.0 * 1.2; t.modRate = value ("tModR"); t.modFb = value ("tModFb") / 100.0;
     t.rt = rtCurve(); t.freeze = value ("tFreeze") > 0.5f;
     t.engine = (int) value ("tEng");
     t.gravity = value ("aGrav") / 100.0; t.feedback = value ("aFb") / 100.0;
@@ -301,11 +301,11 @@ void ERProcessor::setMasterEQ (rv::MasterEQ& e, double fs) const
 void ERProcessor::updateReverb (bool force)
 {
     if (! force && snapState == 1) return;      // (1.2) a jump is coming: nothing glides towards it meanwhile (it is applied at once, silent)
-    static const char* const ids[] = { "tFlatBu", "tEdW", "tDecay", "tSize", "tDiff", "tModD", "tModR", "tFreeze", "rtMode", "tEng", "tRoom", "tSrc", "roomW", "roomD", "roomH", "wall", "floor", "shape", "splay", "backAbs", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "rbBackAbs", "clutter", "rbClutter", "tRoomSel", "tBody", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
+    static const char* const ids[] = { "tFlatBu", "tEdW", "tDecay", "tSize", "tDiff", "tModD", "tModR", "tModFb", "tFreeze", "rtMode", "tEng", "tRoom", "tSrc", "roomW", "roomD", "roomH", "wall", "floor", "shape", "splay", "backAbs", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "rbBackAbs", "clutter", "rbClutter", "tRoomSel", "tBody", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
         "rtF1", "rtF2", "rtF3", "rtF4", "rtF5", "rtM1", "rtM2", "rtM3", "rtM4", "rtM5", "rtQ1", "rtQ2", "rtQ3", "rtQ4", "rtQ5", "mbN", "mbX1", "mbX2", "mbX3", "mbX4", "mbM1", "mbM2", "mbM3", "mbM4", "mbM5",
         "iLC", "iHC", "iLCs", "iHCs", "iTilt", "eqOn", "eqHP", "eqLP",
         "eqF1", "eqG1", "eqQ1", "eqF2", "eqG2", "eqQ2", "eqF3", "eqG3", "eqQ3", "eqF4", "eqG4", "eqQ4", "eqF5", "eqG5", "eqQ5", "eqF6", "eqG6", "eqQ6", "eqB1", "eqB2", "eqB3", "eqB4", "eqB5", "eqB6", "eqLCS", "eqHCS" };
-    constexpr int nT = 76, nF = 5,      // nT: up to "iLC" (it was 68, which left the last multiband ids in the filter group)
+    constexpr int nT = 77, nF = 5,      // nT: up to "iLC" (it was 68, which left the last multiband ids in the filter group)
     nAll = (int) (sizeof (ids) / sizeof (ids[0])); static_assert (nAll <= 128, "revSnap");
     bool chT = force, chF = force, chE = force;
     for (int i = 0; i < nAll; ++i)
@@ -1491,7 +1491,7 @@ void ERProcessor::applyPresetPart (int index, const juce::String& section)
 juce::String ERProcessor::sectionOf (const juce::String& id)
 {
     static const juce::StringArray io { "inMode", "inW", "outMode", "outW", "iLC", "iHC", "iLCs", "iHCs", "iTilt", "iTo" };
-    static const juce::StringArray tail { "tFlatBu", "tEdW", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "tRoomSel", "tIrSel", "tBody", "tLC", "tHC", "tLCs", "tHCs", "tDecay", "tSize", "tPre", "tDiff", "tModD", "tModR", "tLvl", "tFreeze", "rtMode", "mbN", "tSrc", "tEng", "tRoom", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5" };
+    static const juce::StringArray tail { "tFlatBu", "tEdW", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "tRoomSel", "tIrSel", "tBody", "tLC", "tHC", "tLCs", "tHCs", "tDecay", "tSize", "tPre", "tDiff", "tModD", "tModR", "tModFb", "tLvl", "tFreeze", "rtMode", "mbN", "tSrc", "tEng", "tRoom", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5" };
     static const juce::StringArray global { "outByp", "outWet", "mix", "out", "erOn", "tOn", "erBal", "autoLvl", "colEr", "colTail" };
     if (id.startsWith ("dk") || id.startsWith ("gt")) return "DYN";
     if (id.startsWith ("ch") || id.startsWith ("l1") || id.startsWith ("l2") || id == "enAtk" || id == "enRel" || id == "enSens" || (id.length() == 5 && id[0] == 'm' && juce::CharacterFunctions::isDigit (id[1]))) return "MOD";
