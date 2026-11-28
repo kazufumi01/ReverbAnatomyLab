@@ -1414,6 +1414,12 @@ struct MasterEQ
 {
     static constexpr int NB = 6;
     BQ b[2][NB]; SlopeFilter hp, lp; bool on = true;
+    SlopeFilter bl[4]; double blKHz = 20;           // (1.1.2) output band limit: 4 x 8th order (~190 dB/oct, -12 dB at the limit); 20 kHz = off
+    void setBandLimit (double kHz, double sr)
+    {
+        blKHz = kHz; const bool en = kHz < 19.95; const double fc = std::min (kHz * 1000.0, sr * 0.45);
+        for (auto& f : bl) f.set (false, fc, 5, sr, en);
+    }
     void set (const EqBand* bands, double hpHz, double lpHz, double sr, bool enabled, int hpSlope = 1, int lpSlope = 1)      // (RAL 1.2: the cut slopes)
     {
         on = enabled;
@@ -1430,12 +1436,13 @@ struct MasterEQ
     }
     inline float run (float x, int c)
     {
+        for (auto& f : bl) x = f.run (x, c);              // (1.1.2) the band limit works with the EQ off too
         if (! on) return x;
         x = hp.run (x, c); x = lp.run (x, c);
         for (int i = 0; i < NB; ++i) x = b[c][i].run (x);
         return x;
     }
-    void reset() { for (auto& c : b) for (auto& f : c) f.reset(); hp.reset(); lp.reset(); }
+    void reset() { for (auto& c : b) for (auto& f : c) f.reset(); hp.reset(); lp.reset(); for (auto& f : bl) f.reset(); }
     double magDb (double f, double sr) const
     {
         if (! on) return 0;

@@ -40,7 +40,9 @@ inline const char* const ids[] = {
     // 1.2: the tail's build-up as IR Fit Reverb 0.3.2 plays it (a flat dense FIR); on by default
     "tFlatBu",
     // 1.2.x: the share of the modulation in the feedback path (ReverbProfiler)
-    "tModFb" };
+    "tModFb",
+    // 1.1.2: output band limit; manual two-slope decay (ReverbProfiler)
+    "outBw", "tEdMan", "tEdFT", "tEdLL" };
 }
 
 inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
@@ -288,5 +290,12 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     // 1.2: the share of the modulation applied on the way back into the lines (0 = all at the read, as before).
     //      The first pass through the lines stays unmodulated; each pass adds its part (the tail decorrelates gradually)
     fl ("tModFb", "Mod Feedback", 0.0f, 100.0f, 0.0f, -1, "%");
+    // 1.1.2: a steep low pass on the wet signal (vintage, band-limited reverbs); 20 kHz = off
+    fl ("outBw", "Output Band Limit", 4.0f, 20.0f, 20.0f, 10.0f, "kHz");
+    // 1.1.2: the Hall engine's two slopes set by hand: a fast slope (its time at 1 kHz) and the Decay curve as the late slope,
+    //        which starts Late Level dB below the fast one (gated / "chaotic" halls: a fast drop, then a long quiet tail)
+    bo ("tEdMan", "Two-Slope Manual", false);
+    fl ("tEdFT", "Fast Slope Time", 0.05f, 10.0f, 0.5f, 0.6f, "s");
+    fl ("tEdLL", "Late Slope Level", -60.0f, 0.0f, -20.0f, -1, "dB");
     return L;
 }

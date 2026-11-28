@@ -150,6 +150,7 @@ double ERProcessor::edrAt (double f) const
 bool ERProcessor::tailEdt() const
 {
     if ((int) value ("tEng") != 0 || value ("tFreeze") > 0.5f || tailDual()) return false;
+    if (value ("tEdMan") > 0.5f) return true;      // (1.1.2) manual two slopes
     for (int k = 0; k < rv::kBands; ++k) if (edrAt (rv::bandFc (k)) < 0.995) return true;
     return false;
 }
@@ -264,7 +265,21 @@ rv::TailSettings ERProcessor::tailSettings (double) const
         if (c.sameRoom) { t.gain1 = std::sqrt (c.wa); t.gain2 = std::sqrt (c.wb); t.delay2Ms = 0; }
         else { t.gain1 = 0; t.gain2 = std::sqrt (c.peak); t.delay2Ms = juce::jlimit (0.0, 200.0, 0.6 * c.peakMs); }
     }
-    if (tailEdt())
+    if (tailEdt() && value ("tEdMan") > 0.5f)
+    {   // (1.1.2) manual two slopes: late = the Decay curve, fast = Fast Slope Time in every band (shorter than the late slope);
+        // the late slope starts Late Level dB below the fast one (initial power ~ gain^2); total energy as the single slope
+        int k1 = 0; for (int k = 0; k < rv::kBands; ++k) if (std::abs (std::log (rv::bandFc (k) / 1000.0)) < std::abs (std::log (rv::bandFc (k1) / 1000.0))) k1 = k;
+        const double T1 = std::max (0.05, t.rt.rt[(size_t) k1]), fast = value ("tEdFT"), lvl = std::pow (10.0, value ("tEdLL") / 20.0);
+        for (int k = 0; k < rv::kBands; ++k)
+        {
+            const double Tb = t.rt.rt[(size_t) k];
+            t.rt.rt[(size_t) k] = juce::jlimit (0.05, 60.0, std::min (Tb, fast)); t.rt2.rt[(size_t) k] = juce::jlimit (0.05, 60.0, Tb);
+        }
+        const double Ta = t.rt.rt[(size_t) k1], Tb = t.rt2.rt[(size_t) k1];
+        const double g1 = std::sqrt (Tb / std::max (1e-3, Ta + lvl * lvl * Tb));
+        t.dual = true; t.sizeMs2 = t.sizeMs * 1.37; t.gain1 = g1; t.gain2 = g1 * lvl; t.delay2Ms = 0;
+    }
+    else if (tailEdt())
     {   // (1.1) initial decay: per band, a fast and a slow slope that give the wanted T30 and EDT; fixed 80 / 20 energy split
         for (int k = 0; k < rv::kBands; ++k)
         {
@@ -301,11 +316,11 @@ void ERProcessor::setMasterEQ (rv::MasterEQ& e, double fs) const
 void ERProcessor::updateReverb (bool force)
 {
     if (! force && snapState == 1) return;      // (1.2) a jump is coming: nothing glides towards it meanwhile (it is applied at once, silent)
-    static const char* const ids[] = { "tFlatBu", "tEdW", "tDecay", "tSize", "tDiff", "tModD", "tModR", "tModFb", "tFreeze", "rtMode", "tEng", "tRoom", "tSrc", "roomW", "roomD", "roomH", "wall", "floor", "shape", "splay", "backAbs", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "rbBackAbs", "clutter", "rbClutter", "tRoomSel", "tBody", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
+    static const char* const ids[] = { "tFlatBu", "tEdW", "tDecay", "tSize", "tDiff", "tModD", "tModR", "tEdMan", "tEdFT", "tEdLL", "tModFb", "tFreeze", "rtMode", "tEng", "tRoom", "tSrc", "roomW", "roomD", "roomH", "wall", "floor", "shape", "splay", "backAbs", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "rbBackAbs", "clutter", "rbClutter", "tRoomSel", "tBody", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5",
         "rtF1", "rtF2", "rtF3", "rtF4", "rtF5", "rtM1", "rtM2", "rtM3", "rtM4", "rtM5", "rtQ1", "rtQ2", "rtQ3", "rtQ4", "rtQ5", "mbN", "mbX1", "mbX2", "mbX3", "mbX4", "mbM1", "mbM2", "mbM3", "mbM4", "mbM5",
         "iLC", "iHC", "iLCs", "iHCs", "iTilt", "eqOn", "eqHP", "eqLP",
         "eqF1", "eqG1", "eqQ1", "eqF2", "eqG2", "eqQ2", "eqF3", "eqG3", "eqQ3", "eqF4", "eqG4", "eqQ4", "eqF5", "eqG5", "eqQ5", "eqF6", "eqG6", "eqQ6", "eqB1", "eqB2", "eqB3", "eqB4", "eqB5", "eqB6", "eqLCS", "eqHCS" };
-    constexpr int nT = 77, nF = 5,      // nT: up to "iLC" (it was 68, which left the last multiband ids in the filter group)
+    constexpr int nT = 80, nF = 5,      // nT: up to "iLC" (it was 68, which left the last multiband ids in the filter group)
     nAll = (int) (sizeof (ids) / sizeof (ids[0])); static_assert (nAll <= 128, "revSnap");
     bool chT = force, chF = force, chE = force;
     for (int i = 0; i < nAll; ++i)
@@ -437,7 +452,7 @@ void ERProcessor::colorTail (double fs, std::vector<float>& L, std::vector<float
 // offline: master EQ and output width on the wet signal
 void ERProcessor::finishWet (double fs, std::vector<float>& L, std::vector<float>& R) const
 {
-    rv::MasterEQ e; setMasterEQ (e, fs);
+    rv::MasterEQ e; setMasterEQ (e, fs); e.setBandLimit (value ("outBw"), fs);      // (1.1.2)
     const float w = value ("outW") / 100.0f; const bool mono = (int) value ("outMode") == 1;
     for (size_t i = 0; i < L.size(); ++i)
     {
@@ -934,6 +949,7 @@ void ERProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         fifoW0 = w;
         for (int i = 0; i < n; ++i) { fifoD[(size_t) w] = mono[i]; fifoE[(size_t) w] = 0.5f * (wL[i] + wR[i]); fifoI[(size_t) w] = 0.5f * (iL[i] + iR[i]); w = (w + 1) & (fifoSize - 1); }
     }
+    if (const float bw = value ("outBw"); bw != meq.blKHz) meq.setBandLimit (bw, sr);      // (1.1.2) output band limit
     const float m = juce::jlimit (0.0f, 1.0f, value ("mix") / 100.0f + 0.5f * modV[dm::dMix]);
     // (1.1) Bypass: the dry input as it is (no wet, no output level, no mono fold); Wet Only: no dry, wet at full
     const bool byp = value ("outByp") > 0.5f, wetOnly = value ("outWet") > 0.5f;
@@ -1491,8 +1507,8 @@ void ERProcessor::applyPresetPart (int index, const juce::String& section)
 juce::String ERProcessor::sectionOf (const juce::String& id)
 {
     static const juce::StringArray io { "inMode", "inW", "outMode", "outW", "iLC", "iHC", "iLCs", "iHCs", "iTilt", "iTo" };
-    static const juce::StringArray tail { "tFlatBu", "tEdW", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "tRoomSel", "tIrSel", "tBody", "tLC", "tHC", "tLCs", "tHCs", "tDecay", "tSize", "tPre", "tDiff", "tModD", "tModR", "tModFb", "tLvl", "tFreeze", "rtMode", "mbN", "tSrc", "tEng", "tRoom", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5" };
-    static const juce::StringArray global { "outByp", "outWet", "mix", "out", "erOn", "tOn", "erBal", "autoLvl", "colEr", "colTail" };
+    static const juce::StringArray tail { "tFlatBu", "tEdW", "rbW", "rbD", "rbH", "rbWall", "rbFloor", "rbShape", "rbSplay", "tRoomSel", "tIrSel", "tBody", "tLC", "tHC", "tLCs", "tHCs", "tDecay", "tSize", "tPre", "tDiff", "tModD", "tModR", "tModFb", "tLvl", "tFreeze", "rtMode", "mbN", "tSrc", "tEng", "tRoom", "aGrav", "aFb", "tSpread", "tShape", "tBassW", "tFill", "tSpreadHi", "tEdr", "tEd1", "tEd2", "tEd3", "tEd4", "tEd5", "tEdMan", "tEdFT", "tEdLL" };
+    static const juce::StringArray global { "outByp", "outWet", "mix", "out", "erOn", "tOn", "erBal", "autoLvl", "colEr", "colTail", "outBw" };
     if (id.startsWith ("dk") || id.startsWith ("gt")) return "DYN";
     if (id.startsWith ("ch") || id.startsWith ("l1") || id.startsWith ("l2") || id == "enAtk" || id == "enRel" || id == "enSens" || (id.length() == 5 && id[0] == 'm' && juce::CharacterFunctions::isDigit (id[1]))) return "MOD";
     if (io.contains (id)) return "IO";
