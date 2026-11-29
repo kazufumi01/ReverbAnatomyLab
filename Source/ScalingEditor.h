@@ -37,7 +37,7 @@ private:
             m.addItem (i + 1, juce::String (juce::roundToInt (zoomSteps()[i] * 100.0f)) + "%", true, std::abs (zoomSteps()[i] - now) < 0.01f);
         m.addSectionHeader ("Look");
         for (int q = 0; q < theme::numSkins(); ++q) { const int i = theme::skinAt (q); m.addItem (100 + i, theme::skinName (i), true, i == theme::current); }
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r)
+        m.showMenuAsync (theme::menuOptions (this).withTargetComponent (this), [this] (int r)
         {
             if (r >= 100 && setSkin) setSkin (r - 100);
             else if (r > 0 && r <= zoomSteps().size() && set) set (zoomSteps()[r - 1]);

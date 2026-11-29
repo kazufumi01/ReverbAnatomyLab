@@ -40,7 +40,7 @@ inline void showLockMenu (ParamHelp& ph, const juce::StringArray& ids, juce::Com
     m.addItem (2, ph.tr ("ロックをすべて解除", "Unlock all"), ! ph.proc.lockedIds().isEmpty());
     juce::Component::SafePointer<juce::Component> safe (target);
     ParamHelp* p = &ph;
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [p, ids, locked, safe] (int r)
+    m.showMenuAsync (theme::menuOptions (target).withTargetComponent (target), [p, ids, locked, safe] (int r)
     {
         if (r == 1) for (auto& id : ids) p->proc.setLocked (id, ! locked);
         if (r == 2) p->proc.uiState.setProperty ("locks", "", nullptr);

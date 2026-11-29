@@ -120,10 +120,25 @@ inline juce::Font mono (float size, bool bold = false)
    #endif
 }
 
+// (1.1.4) menus inside the plug-in window: a menu that is its own desktop window can open behind the host's plug-in window
+// (and a long one wrapped into columns off-screen); as a child of the editor it stays on top and scrolls instead
+inline juce::PopupMenu::Options menuOptions (juce::Component* c)
+{
+    auto o = juce::PopupMenu::Options().withMaximumNumColumns (1);
+    if (c != nullptr) if (auto* top = c->getTopLevelComponent()) o = o.withParentComponent (top);
+    return o;
+}
+
 class LookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     LookAndFeel() { apply(); }
+    juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label) override
+    {
+        auto o = juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label).withMaximumNumColumns (1);
+        if (auto* top = box.getTopLevelComponent()) o = o.withParentComponent (top);
+        return o;
+    }
     void apply()
     {
         setColour (juce::TextButton::buttonColourId, panel);

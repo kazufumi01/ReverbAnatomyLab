@@ -370,7 +370,7 @@ MainView::MainView (ERProcessor& p)
                     m.addItem (4, ph.tr ("ER を部屋で再現（ROOM：鏡像法で推定）", "ER -> ROOM (image-source fit)"));
                     m.addItem (5, ph.tr ("TAIL を部屋で再現（ROOM：残響時間から推定）", "TAIL -> ROOM (fitted to the reverb time)"));
                 }
-                m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&toAlgo[i]), [this, i] (int r)
+                m.showMenuAsync (theme::menuOptions (this).withTargetComponent (&toAlgo[i]), [this, i] (int r)
                 {
                     if (r >= 1 && r <= 3) { convertCard (i, r); return; }
                     if (r != 4 && r != 5) return;
@@ -942,7 +942,7 @@ void MainView::showLoadMenu (int slot)
         m.addItem (6, ph.tr ("フォルダーを選んで作成…", "Choose a folder..."));
         if (proc.irList.size() > 0) m.addItem (8, ph.tr ("いまのリストから作成", "From the current list") + " (" + juce::String (proc.irList.size()) + ")");
     }
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (slot == 1 ? &ir2Load : &loadBtn), [this, slot] (int r)
+    m.showMenuAsync (theme::menuOptions (this).withTargetComponent (slot == 1 ? &ir2Load : &loadBtn), [this, slot] (int r)
     {
         if (r >= 1000)
         {
@@ -1068,7 +1068,7 @@ void MainView::showExportMenu()
     m.addItem (21, "32-bit float", true, bits == 32);
     m.addSeparator();
     m.addItem (30, ph.tr ("WAV に書き出す…", "Export WAV..."));
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportBtn), [this, rates] (int r)
+    m.showMenuAsync (theme::menuOptions (this).withTargetComponent (&exportBtn), [this, rates] (int r)
     {
         auto& uu = proc.uiState;
         if (r == 1 || r == 2) uu.setProperty ("exDirect", r == 2, nullptr);
@@ -1479,7 +1479,7 @@ void MainView::showLockMenuAll()
     m.addSeparator();
     m.addItem (4, ph.tr ("すべて解除", "Unlock all"), ! ids.isEmpty());
     juce::Component::SafePointer<MainView> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&lockBtn), [safe, ids] (int r)
+    m.showMenuAsync (theme::menuOptions (this).withTargetComponent (&lockBtn), [safe, ids] (int r)
     {
         if (safe == nullptr || r == 0) return;
         auto& P = safe->proc;
@@ -1498,7 +1498,7 @@ void MainView::showLessonList()
     for (int i = 0; i < (int) L.size(); ++i)
         m.addItem (1 + i, juce::String (i + 1) + ". " + juce::String::fromUTF8 (ph.ja() ? L[(size_t) i].titleJ : L[(size_t) i].titleE), true, i == cur);
     juce::Component::SafePointer<MainView> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&infoTab[0]).withMaximumNumColumns (1), [safe] (int r)
+    m.showMenuAsync (theme::menuOptions (this).withTargetComponent (&infoTab[0]).withMaximumNumColumns (1), [safe] (int r)
     {
         if (safe == nullptr || r <= 0) return;
         safe->proc.uiState.setProperty ("lessonView", r - 1, nullptr);
@@ -1573,7 +1573,7 @@ void MainView::showPaneMenu (int pane)
     const int cur = (int) proc.uiState.getProperty ("monV" + juce::String (pane), -1);
     m.addItem (100, ph.tr ("自動（ER／TAIL に合わせる）", "Auto (follows ER / TAIL)"), true, cur < 0);
     for (int v = 2; v < 5; ++v) m.addItem (v + 1, juce::String::fromUTF8 (viewName (v, ph.ja())), true, cur == v);     // (spectrum and echogram are always on)
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&paneBtn[pane]), [this, pane] (int r)
+    m.showMenuAsync (theme::menuOptions (this).withTargetComponent (&paneBtn[pane]), [this, pane] (int r)
     {
         if (r <= 0) return;
         const int v = r == 100 ? -1 : r - 1;
@@ -2428,7 +2428,7 @@ void MainView::showUtilityMenu()
         m.addItem (11, ph.tr ("読み込み時に音量をそろえる", "Match the level on loads") + (proc.levelMatchOn() && std::abs (t) > 0.05f ? "  (" + juce::String (t, 1) + " dB)" : juce::String()), true, proc.levelMatchOn()); }
 
     juce::Component::SafePointer<MainView> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&utilityBtn), [safe] (int r)
+    m.showMenuAsync (theme::menuOptions (this).withTargetComponent (&utilityBtn), [safe] (int r)
     {
         if (safe == nullptr) return;
         switch (r)
@@ -2455,7 +2455,7 @@ void MainView::showRemoteMenu()
     menu.addItem (2, ph.tr ("デッキリモコン（操作デッキ＋COLOR）", "Deck remote (the deck + COLOR)"), true, vm == 1);
     menu.addItem (3, ph.tr ("フェーダーリモコン（'80s）", "Fader remote ('80s)"), true, vm == 2);
     menu.addItem (4, ph.tr ("モダン（つまみ列＋RT / EQ グラフ）", "Modern (knob row + RT / EQ graph)"), true, vm == 3);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&remoteBtn), [this] (int r) { if (r > 0) { setViewMode (r - 1); syncViewButtons(); } });
+    menu.showMenuAsync (theme::menuOptions (this).withTargetComponent (&remoteBtn), [this] (int r) { if (r > 0) { setViewMode (r - 1); syncViewButtons(); } });
 }
 void MainView::showViewMenu()
 {
@@ -2465,7 +2465,7 @@ void MainView::showViewMenu()
     menu.addItem (2, ph.tr ("デッキリモコン（操作デッキ＋COLOR）", "Deck remote (the deck + COLOR)"), true, vm == 1);
     menu.addItem (3, ph.tr ("フェーダーリモコン（'80s）", "Fader remote ('80s)"), true, vm == 2);
     menu.addItem (4, ph.tr ("モダン（つまみ列＋RT / EQ グラフ）", "Modern (knob row + RT / EQ graph)"), true, vm == 3);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewBtn), [this] (int r) { if (r > 0) setViewMode (r - 1); });
+    menu.showMenuAsync (theme::menuOptions (this).withTargetComponent (&viewBtn), [this] (int r) { if (r > 0) setViewMode (r - 1); });
 }
 void MainView::layoutMode()
 {
@@ -2574,8 +2574,8 @@ void MainView::showSectionMenu (int forPage, juce::Rectangle<int> at)
     m.addItem (1, ph.tr ("いまの ", "Save the current ") + nm + ph.tr (" を保存…", "..."));
     m.addItem (2, ph.tr ("フォルダーを開く", "Open the folder"));
     juce::Component::SafePointer<MainView> safe (this);
-    auto opt = at.isEmpty() ? juce::PopupMenu::Options().withTargetComponent (&secBtn)
-                            : juce::PopupMenu::Options().withTargetScreenArea (tabs.localAreaToGlobal (at));
+    auto opt = at.isEmpty() ? theme::menuOptions (this).withTargetComponent (&secBtn)
+                            : theme::menuOptions (this).withTargetScreenArea (tabs.localAreaToGlobal (at));
     m.showMenuAsync (opt, [safe, sec, nm, files] (int r)
     {
         if (safe == nullptr || r <= 0) return;

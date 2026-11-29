@@ -742,7 +742,7 @@ public:
         juce::PopupMenu m; m.addSectionHeader (ph.tr ("EQ の目盛り", "EQ scale"));
         for (int r : { 3, 6, 12, 18, 30 }) m.addItem (r, juce::String::fromUTF8 ("\xc2\xb1") + juce::String (r) + " dB", true, r == eqRange());
         juce::Component::SafePointer<juce::Component> sp (host);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (host->localAreaToGlobal (rangeR.toNearestInt())), [this, sp] (int r)
+        m.showMenuAsync (theme::menuOptions (host).withTargetScreenArea (host->localAreaToGlobal (rangeR.toNearestInt())), [this, sp] (int r)
         { if (r > 0) { ph.proc.uiState.setProperty ("eqRange", r, nullptr); if (sp != nullptr) sp->repaint(); } });
         return true;
     }

@@ -723,7 +723,7 @@ private:
             m.addItem (13, ph.tr ("部屋で再現（ROOM：残響時間から部屋を推定）", "Rebuild as a room (ROOM: room fitted to the reverb time)"));
         }
         juce::Component::SafePointer<InfoPanel> safe (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toER ? &fitBtn : &roomBtn), [safe] (int r) { sendResult (safe, r); });
+        m.showMenuAsync (theme::menuOptions (this).withTargetComponent (toER ? &fitBtn : &roomBtn), [safe] (int r) { sendResult (safe, r); });
     }
     static void sendResult (juce::Component::SafePointer<InfoPanel> safe, int r)
     {
