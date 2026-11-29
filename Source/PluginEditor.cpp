@@ -2735,7 +2735,7 @@ void MainView::updateSpectra()
     // direct (input) and ER (wet) spectra for the FILTER graph: 4096-point FFT, 1/6-octave, smoothed fall
     // CPU: 15 Hz (every other tick), the window and the band edges worked out once, buffers kept, the ER-filter spectra only
     // while that graph shows, and nothing at all once the input has been silent long enough for every curve to fall away
-    if ((++specTick & 1) != 0) return;
+    if ((++specTick % 3) != 0) return;               // (1.1.6) 10 Hz (was 15 Hz)
     const int order = 12, N = 1 << order, P = 120;
     static juce::dsp::FFT fft (order);
     static std::vector<float> win;
@@ -2755,9 +2755,18 @@ void MainView::updateSpectra()
         for (int q = 0; q <= P; ++q)
         {
             const int b0 = specB0[(size_t) q], b1 = specB1[(size_t) q];
-            double e = 0; for (int b = b0; b <= b1 && b < N / 2; ++b) e += (double) specBuf[(size_t) b] * specBuf[(size_t) b];
-            const float db = (float) (10 * std::log10 (e / (b1 - b0 + 1) + 1e-14)) - norm;      // a full-scale sine ~ 0 dB
-            out[(size_t) q] = db > out[(size_t) q] ? db : out[(size_t) q] - 3.0f;                // fast rise, slow fall
+            double e = 0;
+            if (b1 - b0 < 2)
+            {   // (1.1.6) a band narrower than two FFT bins (the low end): the power read between the bins at the band's centre,
+                // so neighbouring bands do not repeat one bin (steps) and jump to the next (corners)
+                const double fc = 20 * std::pow (1000.0, (double) q / P), k = juce::jlimit (1.0, N / 2 - 2.0, fc * N / sr);
+                const int k0 = (int) k; const double fr = k - k0;
+                const double p0 = (double) specBuf[(size_t) k0] * specBuf[(size_t) k0], p1 = (double) specBuf[(size_t) (k0 + 1)] * specBuf[(size_t) (k0 + 1)];
+                e = p0 + fr * (p1 - p0);
+            }
+            else { for (int b = b0; b <= b1 && b < N / 2; ++b) e += (double) specBuf[(size_t) b] * specBuf[(size_t) b]; e /= (b1 - b0 + 1); }
+            const float db = (float) (10 * std::log10 (e + 1e-14)) - norm;                       // a full-scale sine ~ 0 dB
+            out[(size_t) q] = db > out[(size_t) q] ? db : out[(size_t) q] - 4.5f;                // fast rise, slow fall (4.5 dB at 10 Hz = the same 45 dB/s)
         }
     };
     proc.readFifo2 (fI, fR, N);

@@ -369,12 +369,20 @@ protected:
         auto one = [&] (const std::vector<float>* v, juce::Colour c)
         {
             if (v == nullptr || v->size() < 2) return;
-            juce::Path p; p.startNewSubPath (ax.r.getX(), ax.r.getBottom());
-            for (size_t q = 0; q < v->size(); ++q)
+            // (1.1.6) a smooth curve through the points (Catmull-Rom as cubic Beziers), lightly averaged (1-2-1) first
+            const size_t n = v->size(); std::vector<juce::Point<float>> pt (n);
+            for (size_t q = 0; q < n; ++q)
             {
-                const double f = 20 * std::pow (1000.0, (double) q / (double) (v->size() - 1));
-                const float t = juce::jlimit (0.0f, 1.0f, ((*v)[q] + 90.0f) / 84.0f);
-                p.lineTo (ax.x (f), ax.r.getBottom() - t * ax.r.getHeight());
+                const float a = (*v)[q > 0 ? q - 1 : q], b = (*v)[q], c = (*v)[q + 1 < n ? q + 1 : q];
+                const double f = 20 * std::pow (1000.0, (double) q / (double) (n - 1));
+                const float t = juce::jlimit (0.0f, 1.0f, ((0.25f * a + 0.5f * b + 0.25f * c) + 90.0f) / 84.0f);
+                pt[q] = { (float) ax.x (f), ax.r.getBottom() - t * ax.r.getHeight() };
+            }
+            juce::Path p; p.startNewSubPath (ax.r.getX(), ax.r.getBottom()); p.lineTo (pt[0]);
+            for (size_t q = 0; q + 1 < n; ++q)
+            {
+                const auto p0 = pt[q > 0 ? q - 1 : q], p1 = pt[q], p2 = pt[q + 1], p3 = pt[q + 2 < n ? q + 2 : q + 1];
+                p.cubicTo (p1 + (p2 - p0) / 6.0f, p2 - (p3 - p1) / 6.0f, p2);
             }
             p.lineTo (ax.r.getRight(), ax.r.getBottom()); p.closeSubPath();
             g.setColour (c.withAlpha (0.16f)); g.fillPath (p);
