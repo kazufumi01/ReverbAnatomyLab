@@ -14,6 +14,7 @@ struct PresetDef
     std::vector<std::pair<const char*, float>> v;   // everything else goes back to its default
     int unit = -1, prog = 0;                        // classic units: faceplate and program
     std::vector<float> panel;                       // panel values (mapped into the parameters on load)
+    const char* post = nullptr;                     // (1.1.3) an IR Fit post stage (<IRFITPOST .../>), for the fitted presets
 };
 
 // ===========================================================================
@@ -135,10 +136,10 @@ inline const std::vector<UnitDef>& units()
 
 inline const std::vector<PresetDef>& presets()
 {
-    static const std::vector<PresetDef> p {
+    static const std::vector<PresetDef> p = [] { std::vector<PresetDef> p {
         // ---------------- starting points ----------------
-        { "Init — Room", 2, "初期値の部屋（6×8×3.2 m、しっくいの壁・木の床）。", "Default room (6 x 8 x 3.2 m, plaster walls, wooden floor).", { { "src", 0 } } },
-        { "Init — Algo", 2, "初期値の ALGO（アルゴリズムで描く ER）。", "Default ALGO (the algorithmic ER).", { { "src", 1 } } },
+        { "Init — Room", 2, "初期値の部屋（6×8×3.2 m、しっくいの壁・木の床）。テールの揺れは戻り道で（Mod Feedback 50 %）。", "Default room (6 x 8 x 3.2 m, plaster walls, wooden floor). Tail motion in the feedback path (Mod Feedback 50 %).", { { "src", 0 }, { "tModFb", 50 } } },
+        { "Init — Algo", 2, "初期値の ALGO（アルゴリズムで描く ER）。テールの揺れは戻り道で（Mod Feedback 50 %）。", "Default ALGO (the algorithmic ER). Tail motion in the feedback path (Mod Feedback 50 %).", { { "src", 1 }, { "tModFb", 50 } } },
         // ---------------- reverb (ER + TAIL) ----------------
         { "Ambient Wash", 3, "長く揺れる残響（9 s、大きな Size、揺れ多め）。パッド・ギターのアンビエンスに。", "A long, moving wash (9 s, a big size, more modulation) for pads and ambient guitar.",
           { { "erOn", 0 }, { "tDecay", 9 }, { "tSize", 260 }, { "tPre", 30 }, { "tDiff", 100 }, { "tModD", 60 }, { "tModR", 0.3f }, { "rtM5", 0.5f }, { "iLC", 120 }, { "mix", 50 } } },
@@ -434,6 +435,10 @@ inline const std::vector<PresetDef>& presets()
           { { "erOn", 0 }, { "tEng", 2 }, { "tDecay", 4.0f }, { "tSize", 110 }, { "tDiff", 95 }, { "tModD", 20 }, { "rtM1", 0.9f }, { "rtM5", 0.6f }, { "eqHP", 150 },
             { "enAtk", 5 }, { "enRel", 600 }, { "m1Src", 3 }, { "m1Dst", 5 }, { "m1Amt", 60 }, { "mix", 35 } } },
     };
+   #if __has_include ("PresetsLocal.inc")
+    #include "PresetsLocal.inc"      // (1.1.3) local only: fitted presets that are not published
+   #endif
+    return p; } ();
     return p;
 }
 
@@ -441,7 +446,7 @@ inline const std::vector<PresetDef>& presets()
 struct PresetCat { const char* name; const char* type; const char* era; const char* use; };
 inline const std::vector<PresetCat>& presetCats()
 {
-    static const std::vector<PresetCat> c {
+    static const std::vector<PresetCat> c = [] { std::vector<PresetCat> c {
         { "Fan Hall (Concert)", "Hall", nullptr, "Orchestra / keys" }, { "Fan Hall (Small Theater)", "Hall", nullptr, "Vocal" },
         { "Skewed Studio Room", "Room", nullptr, "Vocal" }, { "Skewed Live Room", "Room", nullptr, "Drums" },
         { "Dome (Planetarium)", "Hall", nullptr, "Synth / pad" }, { "Dome (Cupola)", "Hall", nullptr, "Orchestra / keys" }, { "Dome (Small Cupola)", "Chamber", nullptr, "Guitar" },
@@ -462,6 +467,10 @@ inline const std::vector<PresetCat>& presetCats()
         { "Modern Chamber '10s (IR fit)", "Chamber", "2010s", "Vocal" }, { "Reel Room '00s (IR fit)", "Room", "2000s", "Drums" },
         { "Steel Plate 2 s '50s (IR fit)", "Plate", "1950s", "Vocal" }, { "First-gen Hall '77 (IR fit)", "Hall", "1970s", "Vocal" }, { "Vocal Plate '10s (IR fit)", "Plate", "2010s", "Vocal" }, { "Snare Plate '10s (IR fit)", "Plate", "2010s", "Drums" }, { "Master Plate '00s (IR fit)", "Plate", "2000s", "Vocal" }, { "Concert Hall '10s (IR fit)", "Hall", "2010s", "Orchestra / keys" }, { "Classic Hall '10s (IR fit)", "Hall", "2010s", "Orchestra / keys" }, { "Small Hall '10s (IR fit)", "Hall", "2010s", "Vocal" }, { "Concert Hall '00s (IR fit)", "Hall", "2000s", "Orchestra / keys" }, { "Large Hall '80s (IR fit)", "Hall", "1980s", "Vocal" }, { "Studio Hall '00s (IR fit)", "Hall", "2000s", "Vocal" }, { "Jazz Hall '00s (IR fit)", "Hall", "2000s", "Guitar" }, { "Empty Hall '00s (IR fit)", "Hall", "2000s", "Orchestra / keys" }, { "Church '10s (IR fit)", "Hall", "2010s", "Orchestra / keys" }, { "Vocal Chamber '10s (IR fit)", "Chamber", "2010s", "Vocal" }, { "Large Chamber '10s (IR fit)", "Chamber", "2010s", "Orchestra / keys" }, { "Echo Chamber '00s (IR fit)", "Chamber", "2000s", "Vocal" }, { "Theater '00s (IR fit)", "Room", "2000s", "Orchestra / keys" }, { "Ambience '80s (IR fit)", "Room", "1980s", "Drums" }, { "Warehouse '00s (IR fit)", "Room", "2000s", "Drums" }, { "Tracking Room '00s (IR fit)", "Room", "2000s", "Vocal" }, { "Big Studio '00s (IR fit)", "Room", "2000s", "Drums" }, { "Studio A '10s (IR fit)", "Room", "2010s", "Drums" }, { "Small Room '10s (IR fit)", "Room", "2010s", "Vocal" }, { "Large Room '10s (IR fit)", "Room", "2010s", "Drums" }, { "Marble Foyer '10s (IR fit)", "Room", "2010s", "FX" }, { "Cavern '10s (IR fit)", "Ambient", "2010s", "Synth / pad" },
     };
+   #if __has_include ("PresetCatsLocal.inc")
+    #include "PresetCatsLocal.inc"
+   #endif
+    return c; } ();
     return c;
 }
 inline const PresetCat* presetCat (const char* name) { for (auto& c : presetCats()) if (std::string (c.name) == name) return &c; return nullptr; }

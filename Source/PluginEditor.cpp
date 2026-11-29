@@ -2811,7 +2811,8 @@ void MainView::fillPresetBox()
         { "Room", J ? "ルーム" : "Room" }, { "Hall", J ? "ホール" : "Hall" }, { "Chamber", J ? "チェンバー" : "Chamber" }, { "Plate", J ? "プレート" : "Plate" },
         { "Spring", J ? "スプリング" : "Spring" }, { "Ambient", J ? "アンビエント" : "Ambient" }, { "Non-linear / FX", J ? "ノンリニア・効果" : "Non-linear / FX" } }, true));
     root->addSubMenu (ph.tr ("時代・機種の再現（IR から合わせたものなど）", "By era / model (fitted to IRs, and more)"), byKey (&PresetCat::era, {
-        { "1970s", J ? "1970 年代" : "1970s" }, { "1980s", J ? "1980 年代" : "1980s" }, { "2000s", J ? "2000 年代" : "2000s" }, { "2010s", J ? "2010 年代" : "2010s" } }, false));
+        { "1970s", J ? "1970 年代" : "1970s" }, { "1980s", J ? "1980 年代" : "1980s" }, { "2000s", J ? "2000 年代" : "2000s" }, { "2010s", J ? "2010 年代" : "2010s" },
+        { "Sampled spaces", J ? "実在の空間（IR）" : "Real spaces (IR)" } }, false));
     root->addSubMenu (ph.tr ("用途別", "By use"), byKey (&PresetCat::use, {
         { "Vocal", J ? "ボーカル" : "Vocal" }, { "Drums", J ? "ドラム" : "Drums" }, { "Guitar", J ? "ギター" : "Guitar" }, { "Orchestra / keys", J ? "ピアノ・オーケストラ" : "Piano / orchestra" },
         { "Synth / pad", J ? "シンセ・パッド" : "Synth / pad" }, { "Mix bus", J ? "ミックス全体" : "Mix bus" }, { "FX", J ? "効果" : "FX" } }, false));

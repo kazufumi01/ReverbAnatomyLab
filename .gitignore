@@ -7,3 +7,7 @@ dist/
 test/build/
 test/shots/
 ref/
+
+# local-only factory data (fitted from commercial / private IRs; not for publication)
+Source/PresetsLocal.inc
+Source/PresetCatsLocal.inc

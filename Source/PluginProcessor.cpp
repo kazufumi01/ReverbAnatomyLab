@@ -1108,6 +1108,11 @@ void ERProcessor::applyPreset (int index)
     uiState.setProperty ("preset", index, nullptr);
     uiState.setProperty ("eqAdd", 0, nullptr); uiState.setProperty ("rtAdd", 0, nullptr);      // the graphs show only the points in use
     const auto& d = P[(size_t) index];
+    {   // (1.1.3) the fitted presets' post stage (the others: none, as a user preset without one)
+        IrFitPost ip;
+        if (d.post != nullptr) if (auto x = juce::XmlDocument::parse (juce::String::fromUTF8 (d.post))) irFitPostFromXml (*x, ip);
+        setIrFitPost (ip);
+    }
     uiState.setProperty ("unit", d.unit, nullptr); uiState.setProperty ("prog", d.prog, nullptr);
     if (d.unit >= 0)
     {
