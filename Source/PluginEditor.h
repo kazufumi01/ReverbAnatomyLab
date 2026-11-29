@@ -75,7 +75,7 @@ private:
     PageTabs tabs; DetailSwitch detSwitch; ParamToggle colErBtn, colTailBtn, bypBtn, wetBtn; juce::Rectangle<int> gEr, gTl, sideR, gCO, gCol, colorBox; RTGraph rtGraph; CurveGraph inGraph, eqGraph, erfGraph, tfGraph; ComboGraph combo; MonitorTools tools; void flatRT(); void flatEQ(); MeasurePanel measure; LayerBar layerBar; juce::TextButton swapBtn, eqFlatBtn;
     juce::Rectangle<int> mainR, subR, specBox; bool specMain() const; NodeGraph* activeGraph(); void layoutMonitors(); void layoutRight(); static int layerFor (int page);
     struct RightClickClose : juce::MouseListener { std::function<void()> fn; void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && fn) fn(); } } popCloser; NodePopup popup; IrTailView irtView;
-    TailSourceSeg tSrcSeg; Seg irtRevSeg, irtAutoSeg; juce::TextButton fdnBtn, hybBtn, roomAlgoBtn; juce::Rectangle<int> gTView; void layoutTail(); int lastTailMode = -1; juce::String lastStatus; int lastIrtV = -1, popTick = 0;
+    TailSourceSeg tSrcSeg; Seg irtRevSeg, irtAutoSeg; juce::TextButton fdnBtn, hybBtn, roomAlgoBtn; juce::Rectangle<int> gTView; void layoutTail(); int lastTailMode = -1; juce::String lastStatus; int lastIrtV = -1, popTick = 0; bool knobsDirty = true;      // (1.1.5) the deck's knobs: repainted when something changed, not every frame
     std::vector<juce::String> popIds; void updatePopup(); std::vector<float> fI, fR, specI, specR;
     Seg tEngSeg, rtModeSeg, freezeSeg, erOnSeg, tOnSeg, outModeSeg, iToSeg, eqOnSeg;
     ParamCombo inModeBox, iLCsBox, iHCsBox, tLCsBox, tHCsBox, eqLCSBox, eqHCSBox;

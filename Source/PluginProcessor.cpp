@@ -13,6 +13,11 @@ ERProcessor::ERProcessor()
                                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, &undo, "PARAMS", makeLayout())
 {
+    {   // (1.1.5) the raw parameter pointers by id (value() is called many times per block)
+        rawIds.reserve ((size_t) getParameters().size());
+        for (auto* p : getParameters()) if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p)) rawIds.push_back (rp->getParameterID().toStdString());
+        for (auto& s : rawIds) if (auto* a = apvts.getRawParameterValue (s)) rawCache.emplace (std::string_view (s), a);
+    }
     scratch.reserve (1400);
     lastSnap.fill (-1e9f);
     startTimerHz (10);

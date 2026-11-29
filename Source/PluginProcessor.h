@@ -8,6 +8,8 @@
 #include "IrFit.h"
 #include "IRFitPost.h"
 #include <unordered_map>
+#include <cstring>
+#include <cstdint>
 #include "Params.h"
 #include "Presets.h"
 #include <atomic>
@@ -52,8 +54,18 @@ public:
     float value (const char* id) const
     {
         if (auto* o = tlOverride) { auto it = o->find (id); if (it != o->end()) return it->second; }
+        // (1.1.5) a small per-thread cache by the id's address (checked against the text, and the instance by a serial number),
+        // then the id -> pointer map; JUCE's own lookup compares strings
+        struct Slot { juce::uint64 inst = 0; const char* p = nullptr; const char* key = nullptr; std::atomic<float>* a = nullptr; };
+        static thread_local Slot slots[512];
+        auto& sl = slots[(reinterpret_cast<std::uintptr_t> (id) >> 3) & 511];
+        if (sl.p == id && sl.inst == instanceSerial && std::strcmp (sl.key, id) == 0) return sl.a->load();
+        if (auto it = rawCache.find (std::string_view (id)); it != rawCache.end()) { sl = { instanceSerial, id, it->first.data(), it->second }; return it->second->load(); }
         return apvts.getRawParameterValue (id)->load();
     }
+    static inline std::atomic<juce::uint64> serialCounter { 0 };
+    const juce::uint64 instanceSerial = ++serialCounter;
+    std::vector<std::string> rawIds; std::unordered_map<std::string_view, std::atomic<float>*> rawCache;      // (1.1.5) filled once in the constructor, read-only after
     void setParam (const char* id, float v);
     // parameter lock (0.8.0)
     juce::StringArray lockedIds() const; bool isLocked (const juce::String& id) const; void setLocked (const juce::String& id, bool on);

@@ -3212,7 +3212,7 @@ void MainView::timerCallback()
     if (++saveTick >= 30) { saveTick = 0; saveLastView(); }
     // (the tabs' chips: see the block below)
     if ((TailSourceSeg::modeOf (ph) * 2 + (int) proc.uiState.getProperty ("tEdit", 0)) * 8 + (int) ph.value ("tEng") != lastTailMode) { layoutTail(); if (viewMode() != 0) enforceMode(); repaint(); }
-    if (viewMode() == 0) { if ((popTick & 1) == 0) { deck.repaintKnobs(); repaint (colorBox); colErBtn.repaint(); colTailBtn.repaint(); bypBtn.repaint(); wetBtn.repaint(); if (shows (4)) repaint (gCol); tabs.repaint(); } }       // (the deck's knobs follow presets, undo and the host)
+    if (viewMode() == 0) { if ((popTick & 1) == 0 && knobsDirty) { knobsDirty = false; deck.repaintKnobs(); repaint (colorBox); colErBtn.repaint(); colTailBtn.repaint(); bypBtn.repaint(); wetBtn.repaint(); if (shows (4)) repaint (gCol); tabs.repaint(); } }       // (the deck's knobs follow presets, undo and the host)
     if (viewMode() != 0)
     {
         enforceMode();
@@ -3241,7 +3241,7 @@ void MainView::timerCallback()
             settledSnap = snap; settledPnl = lastPnl; ghost = prev;
             echo.ghost = &ghost;
         }
-        snap = s; dirty = true; settle = 0;
+        snap = s; dirty = true; settle = 0; knobsDirty = true;
         if (paramsChanged) { lastChange = tnow; describeChange(); }
         for (auto& [k, v] : vals) v->repaint();
         for (auto* c : std::initializer_list<juce::Component*> { &srcSeg, &irMode, &irAuto, &irWet, &tailSeg, &roomView, &lesson, &panel,
