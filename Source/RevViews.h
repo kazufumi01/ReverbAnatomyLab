@@ -27,7 +27,7 @@ public:
     // page() = the part the monitors follow (ER or TAIL: a click on its title)
     int page() const { const int p = (int) ph.proc.uiState.getProperty ("page", 1); return (p == 1 || p == 2) ? 1 : 0; }
     // the detail panel: 0 = closed, 1 = EDIT (INPUT | ER | TAIL | COLOR / OUTPUT, all at once), 2 = DYN + MOD
-    int shown() const { return (int) ph.proc.uiState.getProperty ("detShow", 1) > 0 ? 1 : 0; }      // (0.10.9) EDIT only: SOURCE / DYN / MOD swap the deck        // 3 = SOURCE (0.9.0), 4 = MOD (0.10.8; 2 = DYN)
+    int shown() const { return (int) ph.proc.uiState.getProperty ("detShow", 0) > 0 ? 1 : 0; }      // (0.10.9) EDIT only: SOURCE / DYN / MOD swap the deck        // 3 = SOURCE (0.9.0), 4 = MOD (0.10.8; 2 = DYN)
     // the EDIT / DYN+MOD buttons: a click opens that screen, the same button again closes the panel
     void toggle (int s) { ph.proc.uiState.setProperty ("detShow", shown() == s ? 0 : s, nullptr); repaint(); }
     bool open() const { return shown() != 0; }
@@ -262,7 +262,7 @@ public:
     LayerBar (ParamHelp& h) : ph (h) {}
     std::function<void()> onChange;
     static constexpr int kLayers = 6;
-    int layer() const { const int l = juce::jlimit (0, 5, (int) ph.proc.uiState.getProperty ("layer", 5)); return l == 0 || l == 1 ? 0 : 5; }   // 0 (and the old 1) = RT + EQ overlaid, anything else = the six panels
+    int layer() const { const int l = juce::jlimit (0, 5, (int) ph.proc.uiState.getProperty ("layer", 0)); return l == 0 || l == 1 ? 0 : 5; }   // 0 (and the old 1) = RT + EQ overlaid, anything else = the six panels
     void setLayer (int l) { ph.proc.uiState.setProperty ("layer", l, nullptr); repaint(); if (onChange) onChange(); }
     void paint (juce::Graphics& g) override
     {

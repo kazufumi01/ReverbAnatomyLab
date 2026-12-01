@@ -100,7 +100,7 @@ private:
     juce::TextButton viewBtn, helpBtn, editBtn, basicBtn, remoteBtn; void showRemoteMenu(); void chooseBatch (bool folder); void startBatchFor (const juce::Array<juce::File>& files); bool batchWatch = false, batchApply = false; juce::String lastTabStatus; void syncViewButtons(); void placeViewButtons (int x, int y, int h); SimpleDeck deck, colorDeck; FaderRemote fader; ModernRemote modern;
     juce::TextButton utilityBtn; void showUtilityMenu();
     // monitors: 1-4 panes, each showing one view (0 spectrum + edit, 1 echogram, 2 measurement, 3 room / info); uiState monLay, monV0..3 (-1 auto)
-    juce::TextButton infoBtn, paneBtn[4], deckSel[4]; HoldButton infoTab[3];
+    juce::TextButton infoBtn, paneBtn[4], deckSel[4], deckBtn; HoldButton infoTab[3];
     juce::TextButton detEditBtn, detDynBtn, detModBtn, lockBtn;
     // SOURCE screen (0.9.1): four source cards (ROOM A | ROOM B | IR A | IR B); each one sends to the ER and / or the TAIL, converts itself to ALGO,
     // and an IR can also be the TAIL's head (T-HEAD: its first part; what follows comes from another source)

@@ -820,6 +820,12 @@ MainView::MainView (ERProcessor& p)
                           setHelp (infoTab[i], "Lesson", "クリックでレッスン、長押し（右クリック）で一覧から選ぶ。", "Click: the lessons; long-press (right-click): pick one from the list."); }
         }
     }
+    {   // (1.1.7) the deck: FULL (the classic) | BASIC (a general reverb's controls, the default)
+        addAndMakeVisible (deckBtn); deckBtn.getProperties().set ("fontPx", 10.0);
+        deckBtn.onClick = [this] { proc.uiState.setProperty ("deck", deckMode() == 0 ? 1 : 0, nullptr); layoutDeck(); if (viewMode() != 0) layoutMode(); repaint(); };
+        setHelp (deckBtn, "Deck: FULL / BASIC", "操作部の切り替え。BASIC＝一般的なリバーブの操作（Mix・PreDelay・Decay・Size・Diffusion・低域／高域の残り方・ER/TAIL）、FULL＝DAMPING・SHAPE・DIFF・MOD・EQ・OUT まで並べた従来の操作部。どちらも同じパラメーターを動かします。",
+                 "Switches the deck. BASIC = a general reverb's controls (Mix, PreDelay, Decay, Size, Diffusion, bass / treble decay, ER / TAIL); FULL = the classic deck with DAMPING, SHAPE, DIFF, MOD, EQ and OUT. Both move the same parameters.");
+    }
     {
         const char* dn[4] = { "SIMPLE", "BASIC 8", "MACRO", "UNIT" };
         for (int i = 0; i < 4; ++i)
@@ -864,13 +870,17 @@ void MainView::applySkin (int i)
 // (0.10.13) the view settings worth keeping from one use to the next (notes column, EDIT panel, language, monitor layout...)
 static bool isViewKey (const juce::String& k)
 {
-    static const char* ex[] = { "info", "infoSel", "detShow", "lang", "page", "simpleHelp", "panelOn", "monLay" };
+    static const char* ex[] = { "info", "infoSel", "detShow", "deck", "lang", "page", "simpleHelp", "panelOn", "monLay" };
     for (auto* e : ex) if (k == e) return true;
     return k.startsWith ("monV") || k.startsWith ("monR");
 }
 void MainView::restoreLastView()
 {
     auto& f = ZoomPrefs::file();
+    if (f.getIntValue ("rvlab.viewDefaultsV", 0) < 2)
+    {   // (1.1.7) the new defaults (notes and EDIT panel closed) replace what an earlier version left behind, once
+        f.setValue ("rvlab.ui.info", "0"); f.setValue ("rvlab.ui.detShow", "0"); f.setValue ("rvlab.viewDefaultsV", 2); f.saveIfNeeded();
+    }
     for (auto& key : f.getAllProperties().getAllKeys())
     {
         if (! key.startsWith ("rvlab.ui.")) continue;
@@ -1427,7 +1437,7 @@ void MainView::resized()
         std::set<juce::Component*> other; for (int i = 1; i < 7; ++i) for (auto* c : pageComps[i]) other.insert (c);
         other.insert (&measure); other.insert (&popup);
         for (auto* c : std::initializer_list<juce::Component*> { &echo, &rtGraph, &inGraph, &eqGraph, &erfGraph, &tfGraph, &combo, &tools, &layerBar, &swapBtn, &panel, &panelBtn, &roomView, &info, &now, &help,
-                                                                 &deck, &colorDeck, &colorPresetBox, &infoBtn, &detSwitch, &colErBtn, &colTailBtn, &detEditBtn, &detDynBtn, &detModBtn, &dmPreBtn, &lockBtn, &fader, &modern, &viewBtn, &editBtn, &basicBtn, &remoteBtn, &helpBtn, &secBtn, &tIrBtn, &tIrClearBtn, &lesson, &ear, &earMask }) other.insert (c);
+                                                                 &deck, &deckBtn, &colorDeck, &colorPresetBox, &infoBtn, &detSwitch, &colErBtn, &colTailBtn, &detEditBtn, &detDynBtn, &detModBtn, &dmPreBtn, &lockBtn, &fader, &modern, &viewBtn, &editBtn, &basicBtn, &remoteBtn, &helpBtn, &secBtn, &tIrBtn, &tIrClearBtn, &lesson, &ear, &earMask }) other.insert (c);
         for (auto& id : popIds) other.insert (vals[id].get());
         for (auto* c : srcComps) other.insert (c);
         for (auto* c : std::initializer_list<juce::Component*> { &irPrev, &irNext, &loadBtn, &cmpBtn, &srcRoomAB, &srcIrAB }) other.insert (c);       // (the SOURCE screen's cards stand over the ER column's place)
@@ -1445,8 +1455,8 @@ void MainView::resized()
 //  EDIT / BASIC: monitors, deck, notes column
 // ---------------------------------------------------------------------------
 int MainView::monLayout() const { return 3; }          // fixed: two wide monitors on the left (stacked), one tall on the right
-int MainView::deckMode() const { return 0; }          // the deck is SIMPLE, always
-bool MainView::infoOn() const { return (bool) proc.uiState.getProperty ("info", true); }
+int MainView::deckMode() const { return juce::jlimit (0, 1, (int) proc.uiState.getProperty ("deck", 1)); }          // (1.1.7) 0 = FULL (the classic deck), 1 = BASIC (the everyday controls of a general reverb; the default)
+bool MainView::infoOn() const { return (bool) proc.uiState.getProperty ("info", false); }       // (1.1.7) notes closed by default
 int MainView::infoSel() const { return juce::jlimit (0, 2, (int) proc.uiState.getProperty ("infoSel", 1)); }     // default: what you hear
 const char* MainView::viewName (int v, bool ja)
 {
@@ -1558,6 +1568,7 @@ void MainView::layoutDeck()
     }
     colErBtn.setVisible (show); colTailBtn.setVisible (show); colErBtn.toFront (false); colTailBtn.toFront (false); colorPresetBox.toFront (false);       // (above the COLOR group, which would otherwise take its clicks)
     panelBtn.setVisible (false);
+    deckBtn.setBounds (752, 12, 120, 26); deckBtn.setButtonText (dm == 0 ? ph.tr ("操作部：FULL", "Deck: FULL") : ph.tr ("操作部：BASIC", "Deck: BASIC")); deckBtn.setVisible (viewMode() <= 1);
     for (int i = 0; i < 4; ++i)
     {
         deckSel[i].setBounds (12, deckR.getY() + i * (deckR.getHeight() / 4), 76, deckR.getHeight() / 4 - 3);
@@ -1720,7 +1731,7 @@ void MainView::paintReverbPages (juce::Graphics& g, int page)
 }
 
 int MainView::page() const { return tabs.page(); }
-int MainView::layerFor (int) { return 5; }       // (0.10.16) the six panels on every page
+int MainView::layerFor (int) { return 0; }       // (1.1.7) RT + MASTER EQ overlaid by default (the six panels: the layer bar)
 void MainView::flatRT()
 {
     proc.undo.beginNewTransaction();
@@ -2489,7 +2500,7 @@ void MainView::layoutMode()
     {
         allow (zoom, { 198, 14, 44, 22 }); allow (undoBtn, { 246, 13, 24, 24 }); allow (redoBtn, { 272, 13, 24, 24 });
         allow (presetBox, { 304, 12, 200, 26 }); allow (prevP, { 508, 12, 24, 26 }); allow (nextP, { 534, 12, 24, 26 });
-        placeViewButtons (564, 12, 26); allow (editBtn, {}); allow (remoteBtn, {}); allow (langBtn, { 952, 12, 36, 26 });
+        placeViewButtons (564, 12, 26); allow (editBtn, {}); allow (remoteBtn, {}); allow (langBtn, { 952, 12, 36, 26 }); if (vm == 1) allow (deckBtn, {});
         allowPopup();
         if (vm == 1)
         {
